@@ -385,6 +385,32 @@ namespace Zats.Services
             }
         }
 
+        /// <summary>
+        /// Returns the running Command Class support of the given type on the given end point of the device: The one added to
+        /// the device, otherwise the one a device setup started, or null when the device has none.
+        /// </summary>
+        public T GetCommandClassSupport<T>(Alias deviceNumber, byte endPoint = 0) where T : CommandClassSupport
+        {
+            Device device = GetDevice(deviceNumber);
+
+            T addedSupport = CCSupportContainers
+                .Where(x => x.Device == device && x.CommandClassSupport is T && x.CommandClassSupport.DstNode.EndPointId == endPoint)
+                .Select(x => (T)x.CommandClassSupport)
+                .FirstOrDefault();
+            if (addedSupport != null)
+            {
+                return addedSupport;
+            }
+
+            lock (_setupCommandClassSupports)
+            {
+                return _setupCommandClassSupports
+                    .Where(x => x.Device == device && x.CommandClassSupport is T && x.CommandClassSupport.DstNode.EndPointId == endPoint)
+                    .Select(x => (T)x.CommandClassSupport)
+                    .LastOrDefault();
+            }
+        }
+
         public void CancelAllRunningSupportCommands(Alias deviceNumber)
         {
             Device device = GetDevice(deviceNumber);
@@ -477,8 +503,58 @@ namespace Zats.Services
             ccSupport.DstNode = new NodeTag(0, endPoint);
 
 
+            // A support of the same type and Command Class that an earlier setup started on this end point would keep answering
+            // with its own data, so the new one replaces it.
+            if (CancelSetupCommandClassSupports(device, ccSupport, endPoint) && ccSupport is AssociationSupport)
+            {
+                // AddCommandClassSupport waits the same time after it canceled an Association support.
+                Thread.Sleep(2000);
+            }
+
             var tokenSupport = device.ExecuteAsync(ccSupport, null);
+
+            lock (_setupCommandClassSupports)
+            {
+                _setupCommandClassSupports.Add(new ActionTokenForDeviceContainer
+                {
+                    ActionToken = tokenSupport,
+                    Device = device,
+                    ActionType = ccSupport.GetType(),
+                    CommandClassSupport = ccSupport
+                });
+            }
         }
+
+        /// <summary>
+        /// Cancels the supports of the type and Command Class of the given one that <see cref="EnableCommandClassSupport"/>
+        /// started on the given end point of the device. Returns whether there was one.
+        /// </summary>
+        private bool CancelSetupCommandClassSupports(Device device, CommandClassSupport ccSupport, byte endPoint)
+        {
+            List<ActionTokenForDeviceContainer> replacedSupports;
+            lock (_setupCommandClassSupports)
+            {
+                replacedSupports = _setupCommandClassSupports
+                    .Where(x => x.Device == device && x.ActionType == ccSupport.GetType()
+                        && x.CommandClassSupport.CommandClassId == ccSupport.CommandClassId
+                        && x.CommandClassSupport.DstNode.EndPointId == endPoint)
+                    .ToList();
+                _setupCommandClassSupports.RemoveAll(x => replacedSupports.Contains(x));
+            }
+
+            foreach (ActionTokenForDeviceContainer replacedSupport in replacedSupports)
+            {
+                device.Cancel(replacedSupport.ActionToken);
+            }
+
+            return replacedSupports.Count > 0;
+        }
+
+        /// <summary>
+        /// The Command Class supports started through <see cref="EnableCommandClassSupport"/>, each with its device and its
+        /// token. They stay out of the list of the added supports, which the Version support and the cancel methods read.
+        /// </summary>
+        private readonly List<ActionTokenForDeviceContainer> _setupCommandClassSupports = new List<ActionTokenForDeviceContainer>();
 
         public void EnableFirmwareUpdateSupport(Alias[] deviceNumbers, byte version)
         {
@@ -2220,6 +2296,11 @@ namespace Zats.Services
 
         private void FinalizeDevice(DeviceHostClient dhc)
         {
+            lock (_setupCommandClassSupports)
+            {
+                _setupCommandClassSupports.RemoveAll(x => ReferenceEquals(x.Device, dhc.SClient));
+            }
+
             if (dhc.SClient is Device device)
             {
                 _chosenRequestedKeys.TryRemove(device, out _);
