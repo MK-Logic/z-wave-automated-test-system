@@ -974,36 +974,91 @@ namespace Zats.Services
 
         private void InitDevicesPassive(List<DeviceHostClient> availableDevices, List<UnknownDevice> requiredDevices, string configPath)
         {
-            var tempRemovedAvailableList = new ConcurrentBag<DeviceHostClient>();
-            var tempRemovedRequiredList = new ConcurrentBag<UnknownDevice>();
-            Parallel.ForEach(requiredDevices, requiredDev =>
+            // The library of a host is known once its version was read. A host is filled only when a requirement comes to look
+            // at its library, so that a host no requirement asks for stays untouched. The requirements claim their hosts in a
+            // fixed order: First the ones that name a network state without an alias, then the ones that name an alias, last
+            // the ones that take any free host of their library, each of the three by the number of the device.
+            var filledDevices = new HashSet<DeviceHostClient>();
+            Libraries GetLibrary(DeviceHostClient availableDev)
             {
-                DeviceHostClient matchedAvailableDevice = availableDevices.FirstOrDefault(availableDev =>
+                if (filledDevices.Add(availableDev))
+                {
+                    FillDeviceHostClient(availableDev);
+                }
+
+                return availableDev.Library;
+            }
+
+            var matchedPairs = new List<Tuple<UnknownDevice, DeviceHostClient>>();
+            var freeDevices = availableDevices.ToList();
+            foreach (UnknownDevice requiredDev in requiredDevices.OrderBy(GetMatchingRank).ThenBy(x => x.DeviceAlias.Value))
+            {
+                DeviceHostClient matchedAvailableDevice = freeDevices.FirstOrDefault(availableDev =>
                     // Alias of available device must be present.
                     !string.IsNullOrEmpty(availableDev.Host.Alias) &&
                     // Check required alias if specified, otherwise accept any.
                     (requiredDev.HasAlias == false ||
                     availableDev.Host.Alias.Equals(requiredDev.Alias, StringComparison.InvariantCulture)) &&
                     // Check required network state if specified, otherwise accept any.
-                    (requiredDev.NetworkState == NodeNetworkState.Undefined || requiredDev.NetworkState == availableDev.Host.NetworkState));
+                    (requiredDev.NetworkState == NodeNetworkState.Undefined || requiredDev.NetworkState == availableDev.Host.NetworkState) &&
+                    GetLibrary(availableDev) != Libraries.NoLib &&
+                    // A requirement that names its host by alias takes it whatever its library.
+                    (requiredDev.HasAlias || IsRequiredLibrary(requiredDev, availableDev.Library)));
 
                 if (matchedAvailableDevice != null)
                 {
-                    FillDeviceHostClient(matchedAvailableDevice);
-                    if (matchedAvailableDevice.Library != Libraries.NoLib)
-                    {
-                        InitDeviceHostClient(matchedAvailableDevice);
-                        AddOrReplaceDevice(requiredDev.DeviceAlias, matchedAvailableDevice);
-                        tempRemovedRequiredList.Add(requiredDev);
-                        tempRemovedAvailableList.Add(matchedAvailableDevice);
-                        LoadConfigurationItem(matchedAvailableDevice, configPath);
-                        InitNodes(matchedAvailableDevice);
-                    }
+                    matchedPairs.Add(Tuple.Create(requiredDev, matchedAvailableDevice));
+                    freeDevices.Remove(matchedAvailableDevice);
                 }
+            }
+
+            Parallel.ForEach(matchedPairs, pair =>
+            {
+                InitDeviceHostClient(pair.Item2);
+                AddOrReplaceDevice(pair.Item1.DeviceAlias, pair.Item2);
+                LoadConfigurationItem(pair.Item2, configPath);
+                InitNodes(pair.Item2);
             });
+
             // update input arrays
-            availableDevices.RemoveAll(x => tempRemovedAvailableList.Contains(x));
-            requiredDevices.RemoveAll(x => tempRemovedRequiredList.Contains(x));
+            availableDevices.RemoveAll(x => matchedPairs.Any(pair => pair.Item2 == x));
+            requiredDevices.RemoveAll(x => matchedPairs.Any(pair => pair.Item1 == x));
+        }
+
+        /// <summary>
+        /// Rank of the requirement in the order the requirements claim their hosts: 0 when it names a network state without
+        /// an alias, 1 when it names an alias, 2 when it takes any free host of its library.
+        /// </summary>
+        private static int GetMatchingRank(UnknownDevice requiredDevice)
+        {
+            if (requiredDevice.HasAlias)
+            {
+                return 1;
+            }
+
+            return requiredDevice.NetworkState != NodeNetworkState.Undefined ? 0 : 2;
+        }
+
+        /// <summary>
+        /// Whether the library of a host is one of the libraries the requirement accepts. A requirement that names no library
+        /// accepts every library when it names a network state, and none otherwise. A Controller Serial API host matches any
+        /// Controller Serial API library and an End Device Serial API host any End Device Serial API library, as the firmware
+        /// names of the libraries differ between generations. Every other library matches only itself.
+        /// </summary>
+        private static bool IsRequiredLibrary(UnknownDevice requiredDevice, Libraries library)
+        {
+            if (requiredDevice.Libraries == null || requiredDevice.Libraries.All(x => x == Libraries.NoLib))
+            {
+                return requiredDevice.NetworkState != NodeNetworkState.Undefined;
+            }
+
+            if (requiredDevice.Libraries.Contains(library))
+            {
+                return true;
+            }
+
+            return (library.IsSerialApiController() && requiredDevice.Libraries.Any(x => x.IsSerialApiController()))
+                || (library.IsSerialApiEndDevice() && requiredDevice.Libraries.Any(x => x.IsSerialApiEndDevice()));
         }
 
         internal bool Disconnect(DeviceHostClient deviceHostClient)
