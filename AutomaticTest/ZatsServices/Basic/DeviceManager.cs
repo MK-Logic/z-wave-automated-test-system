@@ -2216,6 +2216,11 @@ namespace Zats.Services
 
         private void FinalizeDevice(DeviceHostClient dhc)
         {
+            if (dhc.SClient is Device device)
+            {
+                _chosenRequestedKeys.TryRemove(device, out _);
+            }
+
             SilinkManager.Disconnect(dhc);
             dhc.SClient?.Dispose();
             dhc.PClient?.Dispose();
@@ -2309,6 +2314,60 @@ namespace Zats.Services
         private object GetNodeInformationLock(Device device)
         {
             return _nodeInformationLocks.GetOrAdd(device, _ => new object());
+        }
+
+        /// <summary>
+        /// Sets the keys an End Device Serial API requests in its S2 bootstrapping, on the chip and as the enabled Security
+        /// Classes of the view, which decide whether the device is an Access Control end device. The view is unchanged when the
+        /// chip refuses the keys.
+        /// </summary>
+        internal ReturnValueResult SetSecurityInclusionRequestedKeys(Device device, ZWave.Enums.SecuritySchemes[] securitySchemes)
+        {
+            ReturnValueResult result = device.SetSecurityInclusionRequestedKeys(securitySchemes);
+            if (result)
+            {
+                device.Network.IsEnabledS0 = securitySchemes.Contains(ZWave.Enums.SecuritySchemes.S0);
+                device.Network.IsEnabledS2_UNAUTHENTICATED = securitySchemes.Contains(ZWave.Enums.SecuritySchemes.S2_UNAUTHENTICATED);
+                device.Network.IsEnabledS2_AUTHENTICATED = securitySchemes.Contains(ZWave.Enums.SecuritySchemes.S2_AUTHENTICATED);
+                device.Network.IsEnabledS2_ACCESS = securitySchemes.Contains(ZWave.Enums.SecuritySchemes.S2_ACCESS);
+            }
+
+            return result;
+        }
+
+        private readonly ConcurrentDictionary<Device, ZWave.Enums.SecuritySchemes[]> _chosenRequestedKeys =
+            new ConcurrentDictionary<Device, ZWave.Enums.SecuritySchemes[]>();
+
+        /// <summary>
+        /// Sets the keys a test case chooses for an End Device Serial API to request in its S2 bootstrapping, on the chip and
+        /// as the enabled Security Classes of the view, and keeps them as the choice the later setups of the device stay within.
+        /// The choice and the view are unchanged when the chip refuses the keys.
+        /// </summary>
+        internal ReturnValueResult ChooseSecurityInclusionRequestedKeys(Device device, ZWave.Enums.SecuritySchemes[] securitySchemes)
+        {
+            ReturnValueResult result = SetSecurityInclusionRequestedKeys(device, securitySchemes);
+            if (result)
+            {
+                _chosenRequestedKeys[device] = securitySchemes;
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// The keys a setup with the given Security versions lets an End Device Serial API request: The keys a test case chose
+        /// for the device, or all keys when it chose none, within the Security versions.
+        /// </summary>
+        internal ZWave.Enums.SecuritySchemes[] GetSetupRequestedKeys(Device device, SecurityVersions securityVersions)
+        {
+            if (!_chosenRequestedKeys.TryGetValue(device, out ZWave.Enums.SecuritySchemes[] chosenKeys))
+            {
+                chosenKeys = ZWave.Enums.SecuritySchemeSet.ALL;
+            }
+
+            return chosenKeys
+                .Where(x => securityVersions.HasFlag(x == ZWave.Enums.SecuritySchemes.S0 ? SecurityVersions.S0 : SecurityVersions.S2))
+                .ToArray();
         }
 
         /// <summary>
