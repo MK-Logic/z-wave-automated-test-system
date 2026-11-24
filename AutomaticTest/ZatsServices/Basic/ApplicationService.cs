@@ -268,6 +268,8 @@ namespace Zats.Services
             Configuration.ConfigurationItem configuration = null)
         {
             Device device = DeviceManager.GetDevice(deviceNumber);
+            // The last setup of a device decides how it sends the commands that name no Security Class.
+            DeviceManager.DisableDefaultSecurity(device);
             List<BasicToken.ResponseData> returnTokens = new List<BasicToken.ResponseData>();
 
             List<byte> beforeInclusionCCs = commandClassSupportList.Where(x => x.SecureExclusive == false && x.CommandClassId != COMMAND_CLASS_BASIC.ID).Select(x => x.CommandClassId).ToList();
@@ -959,6 +961,14 @@ namespace Zats.Services
             // The view holds the role type the Z-Wave Plus Info Report answers with, also when the caller chose one for a device
             // with a saved configuration.
             controllerDevice.Network.SetRoleType((ZWave.Enums.RoleTypes)deviceRoleType);
+
+            if (isEndDevice)
+            {
+                // No host SecurityManager encapsulates the commands of an End Device Serial API, so the services send the ones
+                // that name no Security Class at the highest class the chip holds.
+                DeviceManager.EnableDefaultSecurity(controllerDevice);
+            }
+
             DeviceManager.ConfigurationUpdate(deviceNumber);
             return new TasksAccessPoint(controllerDevice);
         }
