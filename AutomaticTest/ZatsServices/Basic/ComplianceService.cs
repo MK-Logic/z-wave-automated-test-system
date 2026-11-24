@@ -67,9 +67,28 @@ namespace Zats.Services
             return new BasicActionResult.SetSucNodeId(res);
         }
 
+        /// <summary>
+        /// Sends the command with the encapsulations of the send settings. An End Device Serial API that is the ZATS device of a
+        /// test case sends a singlecast to a node at the highest Security Class its chip holds, unless the send settings ask for
+        /// the CRC-16 Encapsulation.
+        /// </summary>
         public BasicResult.SendData SendData(Alias senderNumber, Node receiverNode, byte[] cmdData, TransmitOptions txOptions)
         {
             Device sender = DeviceManager.GetDevice(senderNumber);
+
+            if (!SendDataSettings.GetForceMultiCast(senderNumber))
+            {
+                ZWave.Enums.SecuritySchemes? defaultScheme = GetDefaultSecurityScheme(senderNumber, sender, receiverNode, cmdData);
+                if (defaultScheme != null)
+                {
+                    return SendDataEx(senderNumber, receiverNode, cmdData, txOptions, TX_SEC_OPTIONS, (SecuritySchemes)defaultScheme.Value);
+                }
+
+                if (IsCommandsSupportedGetWithoutKey(senderNumber, sender, receiverNode, cmdData))
+                {
+                    return new BasicActionResult.SendData(new SendDataResult());
+                }
+            }
 
             var data = cmdData;
             data = ApplySupervisionMultiChannelAndCRC16SettingsToEncapData(senderNumber, data);
@@ -91,6 +110,148 @@ namespace Zats.Services
             {
                 var result = sender.SendData(receiverNode, data, (ZWave.Enums.TransmitOptions)txOptions, substituteSettings);
                 return new BasicActionResult.SendData(result);
+            }
+        }
+
+        /// <summary>
+        /// The Security Class at which the sender sends the given command when the caller names none, or null when the command
+        /// goes out as the caller built it. It is the highest class the sender holds, whatever classes the receiver holds. A
+        /// command to no node or to a broadcast NodeID and a command that belongs outside the Security encapsulation get no
+        /// Security Class. Neither does any command while the send settings ask for the CRC-16 Encapsulation, which must not
+        /// be encapsulated by another Command Class [CC:0056.01.00.21.003]. The S0 Security Commands Supported Get goes out
+        /// at S0 and the Security 2 Commands Supported Get at the highest S2 class the sender holds, as each of them asks for
+        /// the Command Classes of its own Command Class. Without such a key it gets no Security Class either; the callers
+        /// then do not send it, see <see cref="IsCommandsSupportedGetWithoutKey"/>.
+        /// </summary>
+        private ZWave.Enums.SecuritySchemes? GetDefaultSecurityScheme(Alias senderNumber, Device sender, Node receiverNode, byte[] data)
+        {
+            if (data == null || data.Length == 0 || !IsSingleNode(receiverNode) || IsOutsideSecurityEncapsulation(data) ||
+                SendDataSettings.GetCRC16(senderNumber))
+            {
+                return null;
+            }
+
+            IEnumerable<ZWave.Enums.SecuritySchemes> schemes = DeviceManager.GetDefaultSecuritySchemes(senderNumber, sender);
+            if (data[0] == COMMAND_CLASS_SECURITY.ID)
+            {
+                schemes = schemes.Where(x => x == ZWave.Enums.SecuritySchemes.S0);
+            }
+            else if (data[0] == COMMAND_CLASS_SECURITY_2.ID)
+            {
+                schemes = schemes.Where(x => x != ZWave.Enums.SecuritySchemes.S0);
+            }
+
+            return schemes.Select(x => (ZWave.Enums.SecuritySchemes?)x).FirstOrDefault();
+        }
+
+        /// <summary>
+        /// Whether the command is a Commands Supported Get to one node that the sender has to encrypt and has no known key
+        /// for: The sender sends at the classes its chip holds within the Security versions of its setup, and
+        /// <see cref="GetDefaultSecurityScheme"/> found no S0 key for the one of S0 or no S2 key for the one of Security 2,
+        /// or the chip did not report its keys. The command is then not sent, as it must not go out in plain, and that is
+        /// logged. While the send settings ask for the CRC-16 Encapsulation, the command is no such command: It goes out in
+        /// that encapsulation, as the test case set it up.
+        /// </summary>
+        private bool IsCommandsSupportedGetWithoutKey(Alias senderNumber, Device sender, Node receiverNode, byte[] data)
+        {
+            bool isCommandsSupportedGet = data != null && data.Length > 1
+                && ((data[0] == COMMAND_CLASS_SECURITY.ID && data[1] == COMMAND_CLASS_SECURITY.SECURITY_COMMANDS_SUPPORTED_GET.ID)
+                    || (data[0] == COMMAND_CLASS_SECURITY_2.ID && data[1] == COMMAND_CLASS_SECURITY_2.SECURITY_2_COMMANDS_SUPPORTED_GET.ID));
+            if (!isCommandsSupportedGet || !IsSingleNode(receiverNode) || SendDataSettings.GetCRC16(senderNumber) ||
+                !DeviceManager.UsesDefaultSecurity(senderNumber, sender))
+            {
+                return false;
+            }
+
+            Log($"Device {senderNumber} has no known key of the Command Class of the Commands Supported Get, so the command is not sent",
+                LogLevels.Warning);
+
+            return true;
+        }
+
+        /// <summary>
+        /// Whether the NodeID addresses one node: Not 0, not the broadcast NodeID 0xFF and not the Z-Wave Long Range broadcast
+        /// NodeID 0x0FFF.
+        /// </summary>
+        private static bool IsSingleNode(Node node)
+        {
+            return node.Id != 0x00 && node.Id != 0xFF && node.Id != 0x0FFF;
+        }
+
+        /// <summary>
+        /// Whether the command belongs outside the Security encapsulation: A NOP or a Z-Wave Long Range NOP, a command of the
+        /// Transport Service or CRC-16 Encapsulation Command Class, the Wake On Critical Message Notify Command, and a command
+        /// of the Security or Security 2 Command Class that the caller built as it has to go out. The two Commands Supported
+        /// Get Commands are no such commands: They have to be encrypted (Security 2: [CC:009F.01.0D.11.001]).
+        /// </summary>
+        private static bool IsOutsideSecurityEncapsulation(byte[] data)
+        {
+            switch (data[0])
+            {
+                case COMMAND_CLASS_ZWAVE_LONG_RANGE.ID:
+                    return data.Length > 1 && data[1] == COMMAND_CLASS_ZWAVE_LONG_RANGE.ZWAVE_LR_CMD_NO_OPERATION.ID;
+                case COMMAND_CLASS_SECURITY.ID:
+                    return !(data.Length > 1 && data[1] == COMMAND_CLASS_SECURITY.SECURITY_COMMANDS_SUPPORTED_GET.ID);
+                case COMMAND_CLASS_SECURITY_2.ID:
+                    return !(data.Length > 1 && data[1] == COMMAND_CLASS_SECURITY_2.SECURITY_2_COMMANDS_SUPPORTED_GET.ID);
+                case COMMAND_CLASS_NO_OPERATION.ID:
+                case COMMAND_CLASS_TRANSPORT_SERVICE_V2.ID:
+                case COMMAND_CLASS_CRC_16_ENCAP.ID:
+                    return true;
+                case COMMAND_CLASS_WAKE_ON_CRITICAL_MESSAGE.ID:
+                    return data.Length > 1 && data[1] == COMMAND_CLASS_WAKE_ON_CRITICAL_MESSAGE.WAKE_ON_CRITICAL_MESSAGE_NOTIFY.ID;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>
+        /// Asks the node for its Commands Supported Report at the given Security Classes, highest first, and stores the classes
+        /// the node answered at and the Command Classes of the report at the highest of them in the given result. An S2 class is
+        /// asked only when the NIF of the result lists the Security 2 Command Class, S0 only when it lists the Security Command
+        /// Class. The result is unchanged when the node answers at none.
+        /// </summary>
+        private void RequestSecureCommandClasses(Device device, NodeTag node, RequestNodeInfoResult nodeInfo, ZWave.Enums.SecuritySchemes[] schemes)
+        {
+            byte[] nifCommandClasses = nodeInfo.CommandClasses ?? new byte[0];
+            var answeredSchemes = new List<ZWave.Enums.SecuritySchemes>();
+            foreach (ZWave.Enums.SecuritySchemes scheme in schemes)
+            {
+                bool isS0 = scheme == ZWave.Enums.SecuritySchemes.S0;
+                if (!nifCommandClasses.Contains(isS0 ? COMMAND_CLASS_SECURITY.ID : COMMAND_CLASS_SECURITY_2.ID))
+                {
+                    continue;
+                }
+
+                byte[] commandsSupportedGet = isS0
+                    ? (byte[])new COMMAND_CLASS_SECURITY.SECURITY_COMMANDS_SUPPORTED_GET()
+                    : (byte[])new COMMAND_CLASS_SECURITY_2.SECURITY_2_COMMANDS_SUPPORTED_GET();
+                byte[] commandsSupportedReport = isS0
+                    ? new byte[] { COMMAND_CLASS_SECURITY.ID, COMMAND_CLASS_SECURITY.SECURITY_COMMANDS_SUPPORTED_REPORT.ID }
+                    : new byte[] { COMMAND_CLASS_SECURITY_2.ID, COMMAND_CLASS_SECURITY_2.SECURITY_2_COMMANDS_SUPPORTED_REPORT.ID };
+
+                RequestDataResult report = device.RequestDataEx(node, commandsSupportedGet, (ZWave.Enums.TransmitOptions)TX_OPTIONS,
+                    (ZWave.Enums.TransmitSecurityOptions)TX_SEC_OPTIONS, scheme, ZWave.Enums.TransmitOptions2.NONE, commandsSupportedReport,
+                    device.Network.RequestTimeoutMs);
+                if (!report || report.Command == null || report.Command.Length < 2)
+                {
+                    continue;
+                }
+
+                if (answeredSchemes.Count == 0)
+                {
+                    IEnumerable<byte> commandClasses = isS0
+                        ? ((COMMAND_CLASS_SECURITY.SECURITY_COMMANDS_SUPPORTED_REPORT)report.Command).commandClassSupport
+                        : ((COMMAND_CLASS_SECURITY_2.SECURITY_2_COMMANDS_SUPPORTED_REPORT)report.Command).commandClass;
+                    nodeInfo.SecureCommandClasses = (commandClasses ?? new byte[0]).TakeWhile(x => x != 0xEF).ToArray();
+                }
+
+                answeredSchemes.Add(scheme);
+            }
+
+            if (answeredSchemes.Count > 0)
+            {
+                nodeInfo.SecuritySchemes = answeredSchemes.ToArray();
             }
         }
 
@@ -428,9 +589,27 @@ namespace Zats.Services
             return RequestData(senderNumber, receiverNode, data, TX_OPTIONS, expectedData, timeoutMs);
         }
 
+        /// <summary>
+        /// Sends the command with the encapsulations of the send settings and waits for the expected command. An End Device Serial
+        /// API that is the ZATS device of a test case sends to a node at the highest Security Class its chip holds, unless the send
+        /// settings ask for the CRC-16 Encapsulation.
+        /// </summary>
         public BasicResult.RequestData RequestData(Alias senderNumber, Node receiverNode, byte[] sendData, TransmitOptions txOptions, byte[] expectedData, int timeoutMs)
         {
             Device sender = DeviceManager.GetDevice(senderNumber);
+
+            ZWave.Enums.SecuritySchemes? defaultScheme = GetDefaultSecurityScheme(senderNumber, sender, receiverNode, sendData);
+            if (defaultScheme != null)
+            {
+                return RequestDataEx(senderNumber, receiverNode, sendData, txOptions, TX_SEC_OPTIONS, (SecuritySchemes)defaultScheme.Value,
+                    TransmitOptions2.NONE, expectedData, timeoutMs);
+            }
+
+            if (IsCommandsSupportedGetWithoutKey(senderNumber, sender, receiverNode, sendData))
+            {
+                return new BasicActionResult.RequestData(new RequestDataResult());
+            }
+
             var data = sendData;
             data = ApplySupervisionSettingsToEncapData(senderNumber, data);
 
@@ -472,10 +651,23 @@ namespace Zats.Services
             return new BasicActionResult.RequestData(res);
         }
 
+        /// <summary>
+        /// Requests the NIF of the node. An End Device Serial API that is the ZATS device of a test case also asks the node for its
+        /// Commands Supported Report at every Security Class its chip holds and the NIF lists the Command Class of.
+        /// </summary>
         public BasicResult.RequestNodeInfo RequestNodeInfo(Alias deviceNumber, Node node)
         {
             Device device = DeviceManager.GetDevice(deviceNumber);
             RequestNodeInfoResult res = device.RequestNodeInfo(node);
+            if (res)
+            {
+                ZWave.Enums.SecuritySchemes[] defaultSchemes = DeviceManager.GetDefaultSecuritySchemes(deviceNumber, device);
+                if (defaultSchemes.Length > 0)
+                {
+                    RequestSecureCommandClasses(device, node, res, defaultSchemes);
+                }
+            }
+
             return new BasicActionResult.RequestNodeInfo(res);
         }
 

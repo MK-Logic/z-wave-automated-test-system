@@ -201,6 +201,7 @@ namespace Zats.Services
             }
 
             SendRequestedKeysOfView(deviceAlias, deviceHostClient.SClient as Device);
+            ClearGrantedKeys(deviceHostClient.SClient as Device);
 
             if (listensForSerialApiStarted)
             {
@@ -961,6 +962,7 @@ namespace Zats.Services
             SendDataSettings.Clear(deviceNumber);
             SoftReset(deviceHostClient, deviceNumber);
             device.SetDefault();
+            ClearGrantedKeys(device);
             device.MemoryGetId();
             device.SerialApiGetInitData();
             if (device.Network.IsSupportedSerialApiCommand((byte)ZWave.BasicApplication.Enums.CommandTypes.CmdSerialApiGetLRNodes))
@@ -2371,7 +2373,13 @@ namespace Zats.Services
 
             if (dhc.SClient is Device device)
             {
+                _defaultSecurityDevices.TryRemove(device, out _);
                 _chosenRequestedKeys.TryRemove(device, out _);
+                lock (_grantedKeys)
+                {
+                    _grantedKeys.Remove(device);
+                    _grantedKeysClearCounts.Remove(device);
+                }
             }
 
             SilinkManager.Disconnect(dhc);
@@ -2477,6 +2485,7 @@ namespace Zats.Services
         internal ReturnValueResult SetSecurityInclusionRequestedKeys(Device device, ZWave.Enums.SecuritySchemes[] securitySchemes)
         {
             ReturnValueResult result = device.SetSecurityInclusionRequestedKeys(securitySchemes);
+            ClearGrantedKeys(device);
             if (result && device.Library.IsSerialApiEndDevice())
             {
                 device.Network.IsEnabledS0 = securitySchemes.Contains(ZWave.Enums.SecuritySchemes.S0);
@@ -2545,12 +2554,134 @@ namespace Zats.Services
                 .ToArray();
         }
 
+        private readonly ConcurrentDictionary<Device, SecurityVersions> _defaultSecurityDevices =
+            new ConcurrentDictionary<Device, SecurityVersions>();
+
+        private readonly Dictionary<Device, ZWave.Enums.SecuritySchemes[]> _grantedKeys = new Dictionary<Device, ZWave.Enums.SecuritySchemes[]>();
+        private readonly Dictionary<Device, int> _grantedKeysClearCounts = new Dictionary<Device, int>();
+
         /// <summary>
-        /// Sets the NIF inclusion state to <see cref="InclusionStates.NotIncluded"/> and writes the NIF, for a Learn Mode.
+        /// Lets the given End Device Serial API send the commands that name no Security Class at its highest granted one within
+        /// the given Security versions, see <see cref="GetDefaultSecuritySchemes"/>. Does not do so for a setup without
+        /// Security and for a chip that does not support the Security Setup command, which reads the granted keys; the latter
+        /// is logged.
+        /// </summary>
+        internal void EnableDefaultSecurity(Alias deviceNumber, Device device, SecurityVersions securityVersions)
+        {
+            ClearGrantedKeys(device);
+            if (securityVersions == SecurityVersions.None)
+            {
+                _defaultSecurityDevices.TryRemove(device, out _);
+
+                return;
+            }
+
+            if (!device.Network.IsSupportedSerialApiCommand((byte)ZWave.BasicApplication.Enums.CommandTypes.CmdZWaveSecuritySetup))
+            {
+                _defaultSecurityDevices.TryRemove(device, out _);
+                Log($"Device {deviceNumber} does not support the Security Setup command, so its commands get no Security Class", LogLevels.Warning);
+
+                return;
+            }
+
+            _defaultSecurityDevices[device] = securityVersions;
+        }
+
+        /// <summary>
+        /// Lets the given device send the commands that name no Security Class as the caller built them.
+        /// </summary>
+        internal void DisableDefaultSecurity(Device device)
+        {
+            _defaultSecurityDevices.TryRemove(device, out _);
+            ClearGrantedKeys(device);
+        }
+
+        /// <summary>
+        /// Forgets the keys read from the chip of the device for <see cref="GetDefaultSecuritySchemes"/>, which then reads them
+        /// again. A read that is running does not store its keys.
+        /// </summary>
+        internal void ClearGrantedKeys(Device device)
+        {
+            if (device == null)
+            {
+                return;
+            }
+
+            lock (_grantedKeys)
+            {
+                _grantedKeys.Remove(device);
+                _grantedKeysClearCounts.TryGetValue(device, out int clearCount);
+                _grantedKeysClearCounts[device] = clearCount + 1;
+            }
+        }
+
+        /// <summary>
+        /// Whether the device sends a command that names no Security Class at a class its chip holds:
+        /// <see cref="EnableDefaultSecurity"/> was called for it and its send settings do not deny security.
+        /// </summary>
+        internal bool UsesDefaultSecurity(Alias deviceNumber, Device device)
+        {
+            return _defaultSecurityDevices.ContainsKey(device) && SendDataSettings.GetSecure(deviceNumber) != false;
+        }
+
+        /// <summary>
+        /// The Security Classes at which the device sends a command that names none, highest first: The keys the chip of an End
+        /// Device Serial API holds within the Security versions of its setup, when <see cref="EnableDefaultSecurity"/> enabled
+        /// them for the device and its send settings do not deny security. Empty for every other device, whose commands go out
+        /// as the caller built them, and for a device without such keys. The keys are read from the chip once and kept until
+        /// they may have changed.
+        /// </summary>
+        internal ZWave.Enums.SecuritySchemes[] GetDefaultSecuritySchemes(Alias deviceNumber, Device device)
+        {
+            if (!UsesDefaultSecurity(deviceNumber, device) || !_defaultSecurityDevices.TryGetValue(device, out SecurityVersions securityVersions))
+            {
+                return new ZWave.Enums.SecuritySchemes[0];
+            }
+
+            ZWave.Enums.SecuritySchemes[] grantedKeys;
+            int clearCount;
+            lock (_grantedKeys)
+            {
+                _grantedKeysClearCounts.TryGetValue(device, out clearCount);
+                _grantedKeys.TryGetValue(device, out grantedKeys);
+            }
+
+            if (grantedKeys == null)
+            {
+                // The chip holds the keys and the enabled Security Classes of the view are the requested ones, so the chip is asked.
+                GetSecurityKeysResult securityKeys = device.GetSecurityKeys();
+                if (!securityKeys || securityKeys.SecuritySchemes == null)
+                {
+                    Log($"Device {deviceNumber} did not report the keys it holds, so its command gets no Security Class", LogLevels.Warning);
+
+                    return new ZWave.Enums.SecuritySchemes[0];
+                }
+
+                grantedKeys = ZWave.Enums.SecuritySchemeSet.ALL.Where(x => securityKeys.SecuritySchemes.Contains(x)).ToArray();
+                lock (_grantedKeys)
+                {
+                    // Keys read before they were cleared may be outdated and are not kept.
+                    _grantedKeysClearCounts.TryGetValue(device, out int currentClearCount);
+                    if (currentClearCount == clearCount)
+                    {
+                        _grantedKeys[device] = grantedKeys;
+                    }
+                }
+            }
+
+            return grantedKeys
+                .Where(x => securityVersions.HasFlag(x == ZWave.Enums.SecuritySchemes.S0 ? SecurityVersions.S0 : SecurityVersions.S2))
+                .ToArray();
+        }
+
+        /// <summary>
+        /// Sets the NIF inclusion state to <see cref="InclusionStates.NotIncluded"/> and writes the NIF, for a Learn Mode, which
+        /// may change the keys of the device: The keys read from its chip are forgotten.
         /// </summary>
         internal void SetNodeInformationForLearnMode(Alias deviceAlias)
         {
             Device device = GetDevice(deviceAlias);
+            ClearGrantedKeys(device);
             lock (GetNodeInformationLock(device))
             {
                 device.Network.SetNifInclusionState(InclusionStates.NotIncluded, IsAccessEndDevice(device));
@@ -2562,7 +2693,8 @@ namespace Zats.Services
         }
 
         /// <summary>
-        /// Sets the NIF inclusion state from the NodeId and keys of the device and writes the NIF.
+        /// Sets the NIF inclusion state from the NodeId and keys of the device and writes the NIF. Its callers run when the keys
+        /// of the device may have changed, so the keys read from its chip before are forgotten.
         /// </summary>
         /// <param name="readOwnNode">
         /// Whether to read the NodeId and keys of an End Device Serial API from the chip first, which holds them. The read and the
@@ -2570,6 +2702,7 @@ namespace Zats.Services
         /// </param>
         internal void SetNodeInformationByKeys(Device device, bool readOwnNode = false)
         {
+            ClearGrantedKeys(device);
             lock (GetNodeInformationLock(device))
             {
                 if (readOwnNode && device.Library.IsSerialApiEndDevice())

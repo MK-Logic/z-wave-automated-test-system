@@ -68,6 +68,7 @@ namespace Zats.Services
                 var deviceHostClient = DeviceManager.GetDeviceHostClient(deviceNumber);
                 var device = deviceHostClient.SClient as Device;
                 device.SetDefault();
+                DeviceManager.ClearGrantedKeys(device);
                 device.MemoryGetId();
             });
         }

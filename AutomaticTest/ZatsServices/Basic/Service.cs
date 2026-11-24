@@ -589,6 +589,7 @@ namespace Zats.Services
         {
             Device device = DeviceManager.GetDevice(deviceNumber);
             ActionResult res = device.SetDefault();
+            DeviceManager.ClearGrantedKeys(device);
             device.MemoryGetId();
             return new BasicActionResult.Void(res);
         }
