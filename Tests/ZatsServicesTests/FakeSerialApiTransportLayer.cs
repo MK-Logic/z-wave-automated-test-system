@@ -13,7 +13,8 @@ namespace ZatsServicesTests
 {
     /// <summary>
     /// A Serial API chip for unit tests. It acknowledges every frame, records the requests of the host, answers the reads of the
-    /// NodeId and of the keys from its own state, accepts the requested keys, and lets a test send frames the chip sends on its own.
+    /// NodeId and of the keys from its own state, accepts the requested keys, reports every send as transmitted, and lets a test
+    /// send frames the chip sends on its own.
     /// </summary>
     internal class FakeSerialApiTransportLayer : ITransportLayer
     {
@@ -22,6 +23,8 @@ namespace ZatsServicesTests
         public const byte CMD_STARTED = 0x0A;
         public const byte CMD_SETUP = 0x0B;
         public const byte CMD_APPL_NODE_INFORMATION_CMD_CLASSES = 0x0C;
+        public const byte CMD_SEND_DATA_EX = 0x0E;
+        public const byte CMD_SEND_DATA = 0x13;
         public const byte CMD_MEMORY_GET_ID = 0x20;
         public const byte CMD_SET_LEARN_MODE = 0x50;
         public const byte CMD_SECURITY_SETUP = 0x9C;
@@ -158,6 +161,12 @@ namespace ZatsServicesTests
                     break;
                 case CMD_SOFT_RESET:
                     toHost.Add(CreateFrame(new byte[] { REQUEST, CMD_STARTED, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }));
+                    break;
+                case CMD_SEND_DATA:
+                case CMD_SEND_DATA_EX:
+                    // The request ends with its function ID, which the callback repeats before the transmit status OK.
+                    toHost.Add(CreateFrame(new byte[] { RESPONSE, request[0], 0x01 }));
+                    toHost.Add(CreateFrame(new byte[] { REQUEST, request[0], request[request.Length - 1], 0x00 }));
                     break;
             }
 

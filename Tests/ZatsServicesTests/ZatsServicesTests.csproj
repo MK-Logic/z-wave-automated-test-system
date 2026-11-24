@@ -40,6 +40,7 @@
   <ItemGroup>
     <Compile Include="AutoProfile.cs" />
     <Compile Include="CmdExtensionsTests.cs" />
+    <Compile Include="DefaultSecurityTests.cs" />
     <Compile Include="ZatsUtilsTests.cs" />
     <Compile Include="CmdLineArgumentSetTests.cs" />
     <Compile Include="ZatsEnvironmentTestsTIAppend.cs" />
