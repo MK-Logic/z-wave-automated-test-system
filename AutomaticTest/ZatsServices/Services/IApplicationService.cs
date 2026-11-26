@@ -45,6 +45,8 @@ namespace Zats.Services
         void AddSecurity(Alias deviceNumber, params byte[] supportedCC);
         void AddSecurity(Alias deviceNumber, bool checkIfSupportSecurityClass, params byte[] supportedCC);
         void AddOrModifySecurity(Alias deviceNumber, SecurityVersions securityVersions, bool checkIfSupportSecurityClass, params byte[] supportedCC);
+        NlsStateSupport GetNlsStateSupport(Alias deviceNumber);
+        bool HasDevice(Alias deviceNumber);
         ApplicationToken.Supervision AddSupervision(Alias deviceNumber);
         void AddTransportService(Alias deviceNumber, int maxFrameSize);
         int AddTransportService(Alias deviceNumber);

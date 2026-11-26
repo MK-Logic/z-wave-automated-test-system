@@ -35,6 +35,16 @@ namespace Zats.Services
             //FirmwareUpdate = new FirmwareUpdate(deviceManager);
         }
 
+        public NlsStateSupport GetNlsStateSupport(Alias deviceNumber)
+        {
+            return BasicApplicationService.GetNlsStateSupport(deviceNumber);
+        }
+
+        public bool HasDevice(Alias deviceNumber)
+        {
+            return BasicApplicationService.HasDevice(deviceNumber);
+        }
+
         protected override void Log(string text, LogLevels logLevel)
         {
             throw new NotImplementedException();

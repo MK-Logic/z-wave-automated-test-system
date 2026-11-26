@@ -149,6 +149,7 @@
     <Compile Include="CommandClassesImpl\DoorLockSupport.cs" />
     <Compile Include="CommandClassesImpl\FirmwareUpdateMdSupport.cs" />
     <Compile Include="CommandClassesImpl\MultiChannelSupport.cs" />
+    <Compile Include="CommandClassesImpl\NlsStateSupport.cs" />
     <Compile Include="CommandClassesImpl\MultilevelSensorSupport.cs" />
     <Compile Include="CommandClassesImpl\MultilevelSwitchSupport.cs" />
     <Compile Include="CommandClassesImpl\SoundSwitchSupport.cs" />

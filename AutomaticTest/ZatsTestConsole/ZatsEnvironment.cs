@@ -171,8 +171,8 @@ namespace ZatsTestConsole
                         item.Value.FileNameFilter,
                         item.Value.Hop)
                         {
-                            IsTestInterface = item.Value.IsTestInterface
-
+                            IsTestInterface = item.Value.IsTestInterface,
+                            IsOptional = item.Value.Optional
                         });
                 }
             }
@@ -236,6 +236,11 @@ namespace ZatsTestConsole
             }
 
             _managers.DeviceManager.InitDevices(available, deviceRequiredList, settings.IsAppendMode, configurationMode, settings.ConfigPath);
+            foreach (var missingOptional in deviceRequiredList.Where(x => x.IsOptional).ToList())
+            {
+                consoleOutPut.ReportToConsole($"Optional device {missingOptional} is not in this profile.", "", LogLevels.Warning);
+                deviceRequiredList.Remove(missingOptional);
+            }
             if (deviceRequiredList.Count > 0)
                 return false;
 

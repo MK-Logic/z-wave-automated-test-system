@@ -2542,6 +2542,7 @@ namespace Zats.Services
         public bool IsEmulated { get; set; }
         public string FileNameFilter { get; set; }
         public bool IsTestInterface { get; set; }
+        public bool IsOptional { get; set; }
         public bool HasAlias
         {
             get { return !string.IsNullOrEmpty(Alias); }

@@ -29,6 +29,7 @@ namespace Zats.Services
     public class ApplicationService : ServiceBase, IApplicationService
     {
         Dictionary<int, ActionToken> testResults = new Dictionary<int, ActionToken>();
+        readonly Dictionary<Alias, NlsStateSupport> _nlsStateSupports = new Dictionary<Alias, NlsStateSupport>();
         readonly ZWave.Enums.TransmitOptions TXO = ZWave.Enums.TransmitOptions.TransmitOptionAcknowledge |
             ZWave.Enums.TransmitOptions.TransmitOptionAutoRoute |
             ZWave.Enums.TransmitOptions.TransmitOptionExplore;
@@ -338,7 +339,7 @@ namespace Zats.Services
             {
                 beforeInclusionCCs.Add(COMMAND_CLASS_SECURITY_2.ID);
                 unsecureCCs.Add(COMMAND_CLASS_SECURITY_2.ID);
-                s2Version = 1;
+                s2Version = securityVersions.HasFlag(SecurityVersions.S2V2) ? (byte)2 : (byte)1;
             }
             AddResponseEx(deviceNumber,
                         new COMMAND_CLASS_VERSION.VERSION_COMMAND_CLASS_REPORT()
@@ -1181,6 +1182,40 @@ namespace Zats.Services
             AddOrModifySecurityConfigured(deviceNumber, securityVersions, null, checkIfSupportSecurityClass, supportedCC);
         }
 
+        public NlsStateSupport GetNlsStateSupport(Alias deviceNumber)
+        {
+            _nlsStateSupports.TryGetValue(deviceNumber, out var support);
+            return support;
+        }
+
+        public bool HasDevice(Alias deviceNumber)
+        {
+            return DeviceManager.GetDevice(deviceNumber) != null;
+        }
+
+        void AttachNlsStateSupport(Alias deviceNumber, Device device)
+        {
+            if (_nlsStateSupports.ContainsKey(deviceNumber))
+            {
+                return;
+            }
+
+            var support = new NlsStateSupport();
+            support.Attach(device);
+            _nlsStateSupports[deviceNumber] = support;
+        }
+
+        void DetachNlsStateSupport(Alias deviceNumber, Device device)
+        {
+            if (!_nlsStateSupports.TryGetValue(deviceNumber, out var support))
+            {
+                return;
+            }
+
+            support.Detach(device);
+            _nlsStateSupports.Remove(deviceNumber);
+        }
+
         private void AddOrModifySecurityConfigured(Alias deviceNumber, SecurityVersions securityVersions, ZWave.Configuration.NetworkKey[] networkKeys, bool checkIfSupportSecurityClass, params byte[] supportedCC)
         {
             Device device = DeviceManager.GetDevice(deviceNumber);
@@ -1217,6 +1252,11 @@ namespace Zats.Services
             device.Network.IsEnabledS2_ACCESS = false;
             if (securityVersions == SecurityVersions.None)
             {
+                if (securityManager != null)
+                {
+                    securityManager.SecurityManagerInfo.JoinWithNlsSupport = false;
+                }
+                DetachNlsStateSupport(deviceNumber, device);
                 device.Network.SetEnabledSecuritySchemes();
                 DeviceManager.ConfigurationUpdate(deviceNumber);
                 return;
@@ -1237,8 +1277,31 @@ namespace Zats.Services
                 DeviceManager.ConfigurationUpdate(deviceNumber);
             }
 
+            bool joinWithNlsSupport =
+                securityVersions.HasFlag(SecurityVersions.S2) && securityVersions.HasFlag(SecurityVersions.S2V2);
+            if (joinWithNlsSupport && device.Library == Libraries.EndDeviceSysTestLib)
+            {
+                device.SessionClient.ExecuteAsync(new SetSecurityBypassOperation(0x01)).WaitCompletedSignal();
+            }
+            else if (joinWithNlsSupport && device.Library.IsSerialApiEndDevice())
+            {
+                Log("S2V2 on a Serial API end device: the firmware owns the joining KEX, so NLS Support stays clear. " +
+                    "Version Report for Security 2 is still 2. Use EndDeviceSysTestLib, or a controller in learn mode, to advertise NLS Support.",
+                    LogLevels.Warning);
+            }
+
+            if (joinWithNlsSupport)
+            {
+                AttachNlsStateSupport(deviceNumber, device);
+            }
+            else
+            {
+                DetachNlsStateSupport(deviceNumber, device);
+            }
+
             if (securityManager != null)
             {
+                securityManager.SecurityManagerInfo.JoinWithNlsSupport = joinWithNlsSupport;
                 securityManager.SecurityManagerInfo.ActivateNetworkKeyS0();
                 // ATTENTION! While use setting ='true' it is necessary needed to set application node information for each Test Case.
                 securityManager.SecurityManagerInfo.CheckIfSupportSecurityCC = checkIfSupportSecurityClass;

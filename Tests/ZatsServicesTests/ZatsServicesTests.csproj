@@ -47,6 +47,7 @@
     <Compile Include="ZatsEnvironmentTests.cs" />
     <Compile Include="DeviceManagerTest.cs" />
     <Compile Include="MappingTests.cs" />
+    <Compile Include="NlsStateSupportTests.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="Dtls1ClientTransportClientTests.cs" />
   </ItemGroup>

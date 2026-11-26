@@ -95,6 +95,11 @@ namespace Zats.Services
             WriteTitle($"{message}»WAIT_DUT:SHOW«");
         }
 
+        public void CloseMessageBox()
+        {
+            WriteLine("»MESSAGEBOX:CLOSE«");
+        }
+
         public DialogResult Show(string message, string title, MessageBoxButtons messageBoxButtons, MessageBoxIcon messageBoxIcon = MessageBoxIcon.Asterisk)
         {
             if (TimeOut > 0)
