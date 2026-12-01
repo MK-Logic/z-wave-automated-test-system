@@ -32,7 +32,8 @@ namespace Zats.Services
     /// Received Notify Commands are the controlling side and not handled here.
     ///
     /// The Command Class must be supported non-securely: Secure and SecureExclusive must be false.
-    /// On End Device libraries only non-secure critical messages are supported (see WakeOnCriticalMessageManager).
+    /// On End Device libraries only non-secure critical messages are supported so far, since the End Device library
+    /// doesn't support Wake On Critical Message yet; support will follow (see WakeOnCriticalMessageManager).
     /// </summary>
     [CommandClassName("Wake On Critical Message Command Class")]
     [CommandClassId(COMMAND_CLASS_WAKE_ON_CRITICAL_MESSAGE.ID)]
@@ -42,6 +43,7 @@ namespace Zats.Services
     {
         private const byte MIN_SEVERITY = 1;
         private const byte MAX_SEVERITY = 7;
+        private const int MULTI_CHANNEL_HEADER_LENGTH = 4; // Command Class, Command, Source End Point, Destination End Point
 
         private readonly object _maxSeveritiesLock = new object();
         private SvResultNames ResultForSv = SvResultNames.Undefined;
@@ -83,6 +85,10 @@ namespace Zats.Services
         /// - A destination without a configured maximum severity gets no Notify Command (CC:008D.01.04.11.001), but the
         ///   message without it, or nothing if WakeOnCriticalMessageSupportData.SkipUnconfiguredDestinations is set.
         /// - If S0 is the highest granted Security Class, no destination gets a Notify Command (CC:008D.01.00.21.006).
+        /// - A Multi Channel Lifeline destination with an End Point gets the Supervision Get in a Multi Channel Command
+        ///   Encapsulation from the Root Device (combinations F and G of Table 4.1 "Encapsulation order" in the
+        ///   Z-Wave Application Specification). This takes 4 bytes of the payload, so a message
+        ///   that doesn't fit is not sent to that destination (logged, result false).
         /// The Supervision Get is built here with the Session ID counter of the device; the Supervision manager of the
         /// device is required to process the Supervision Report. Sent at the highest granted Security Class.
         ///
@@ -92,7 +98,8 @@ namespace Zats.Services
         /// arguments before calling, as the exceptions are not caught on the way from the UI to the support.
         /// </summary>
         /// <param name="command">critical message, e.g. a Notification Report: max. 35 bytes, or 23 bytes with S2,
-        /// since the Notify Command must not carry a payload longer than 39 bytes (CC:008D.01.00.21.004, CC:008D.01.04.11.005)</param>
+        /// since the Notify Command must not carry a payload longer than 39 bytes (CC:008D.01.00.21.004, CC:008D.01.04.11.005);
+        /// 4 bytes less for an End Point destination</param>
         /// <param name="severity">severity of the message itself (1..7), before clamping</param>
         /// <returns>true if the message was sent to all destinations it is meant for; false if the device is not included,
         /// has no Lifeline destination, or sending failed for any destination</returns>
@@ -166,13 +173,44 @@ namespace Zats.Services
 
                 // The Notify Command must carry a Supervision Get (CC:008D.01.04.11.012), so the message is always
                 // encapsulated here, also for destinations without Notify Command.
+                // A Multi Channel Lifeline destination gets the message at its End Point: Multi Channel is outside
+                // Supervision (combinations F and G of Table 4.1 "Encapsulation order").
+                bool isEndPointDestination = destination.IsMultiChannel && destination.EndPoint != 0;
+                if (isEndPointDestination && !isS0 && command.Length > maxCommandLength - MULTI_CHANNEL_HEADER_LENGTH)
+                {
+                    LogToHost(LogLevel.Error, $"Critical message not sent to Node {destination.NodeId}, End Point {destination.EndPoint}: " +
+                        $"it is {command.Length} bytes long, but max. {maxCommandLength - MULTI_CHANNEL_HEADER_LENGTH} bytes fit into " +
+                        $"a Notify Command with {scheme} and Multi Channel encapsulation (CC:008D.01.00.21.004)");
+                    ret = false;
+                    continue;
+                }
+
                 byte sessionId = NextSupervisionSessionId(settingsManager.SendDataDeviceSettings);
-                byte[] supervisionGet = new COMMAND_CLASS_SUPERVISION.SUPERVISION_GET
+                byte[] payload = new COMMAND_CLASS_SUPERVISION.SUPERVISION_GET
                 {
                     properties1 = new COMMAND_CLASS_SUPERVISION.SUPERVISION_GET.Tproperties1 { sessionId = sessionId, statusUpdates = 0 },
                     encapsulatedCommandLength = (byte)command.Length,
                     encapsulatedCommand = command
                 };
+
+                NodeTag destinationNode;
+                if (isEndPointDestination)
+                {
+                    destinationNode = new NodeTag(destination.NodeId, destination.EndPoint);
+                    var multiChannelEncap = new COMMAND_CLASS_MULTI_CHANNEL_V4.MULTI_CHANNEL_CMD_ENCAP()
+                    {
+                        commandClass = payload[0],
+                        command = payload[1],
+                        parameter = payload.Skip(2).ToArray(),
+                    };
+                    multiChannelEncap.properties1.sourceEndPoint = 0;
+                    multiChannelEncap.properties2.destinationEndPoint = destination.EndPoint;
+                    payload = multiChannelEncap;
+                }
+                else
+                {
+                    destinationNode = new NodeTag(destination.NodeId);
+                }
 
                 var substituteSettings = new SubstituteSettings(ZWave.Enums.SubstituteFlags.None, 0);
                 if (maxSeverity > 0 && !isS0)
@@ -180,8 +218,7 @@ namespace Zats.Services
                     substituteSettings.WakeOnCriticalMessageSeverity = Math.Min(severity, maxSeverity);
                 }
 
-                var destinationNode = new NodeTag(destination.NodeId);
-                var result = ReportDevice.SendDataEx(destinationNode, supervisionGet, TxOptions, substituteSettings, TxSecOptions, scheme, TxOptions2);
+                var result = ReportDevice.SendDataEx(destinationNode, payload, TxOptions, substituteSettings, TxSecOptions, scheme, TxOptions2);
                 bool isSent = result != null && result.State == ActionStates.Completed;
                 ret &= isSent;
                 string notifyText = substituteSettings.WakeOnCriticalMessageSeverity != null
@@ -189,7 +226,10 @@ namespace Zats.Services
                     : isS0
                         ? $"without Notify Command (S0, maximum severity {maxSeverity})"
                         : "without Notify Command (no maximum severity configured)";
-                string message = $"Critical message to Node {destination.NodeId} in a Supervision Get (Session ID {sessionId}) {notifyText}";
+                string destinationText = isEndPointDestination
+                    ? $"Node {destination.NodeId}, End Point {destination.EndPoint} (Multi Channel encapsulated)"
+                    : $"Node {destination.NodeId}";
+                string message = $"Critical message to {destinationText} in a Supervision Get (Session ID {sessionId}) {notifyText}";
                 if (isSent)
                 {
                     LogInfo(message + " sent");
