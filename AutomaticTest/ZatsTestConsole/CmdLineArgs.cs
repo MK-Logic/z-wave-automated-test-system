@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// SPDX-FileCopyrightText: Silicon Laboratories Inc. https://www.silabs.com
-// SPDX-FileCopyrightText: Z-Wave Alliance https://z-wavealliance.org
+// SPDX-FileCopyrightText: Silicon Laboratories Inc. <https://www.silabs.com>
+// SPDX-FileCopyrightText: Z-Wave Alliance <https://z-wavealliance.org>
 using System;
 using System.Linq;
 using System.Text;
@@ -213,7 +213,7 @@ namespace ZatsTestConsole
         private static string GetEndLink()
         {
             return $"{Environment.NewLine}For more details how to use ZATS and commands examples, please visit:{Environment.NewLine}" +
-           $"https://confluence.silabs.com/pages/viewpage.action?spaceKey=ZWAVE&title=How+To+Run";
+           $"https://github.com/Z-Wave-Alliance/z-wave-automated-test-system";
         }
     }
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// SPDX-FileCopyrightText: Silicon Laboratories Inc. https://www.silabs.com
+// SPDX-FileCopyrightText: Silicon Laboratories Inc. <https://www.silabs.com>
 // SPDX-FileCopyrightText: Z-Wave Alliance <https://z-wavealliance.org>
 
 using System;
@@ -83,6 +83,10 @@ namespace Zats.Services
             // only schedules that handler to run later, which raced behind
             // such a follow-up box and confused SolidRemoteStation.
             //
+            // Keep »SKIP:DISABLE« as the established skip wire protocol so older
+            // CTT/SolidRemoteStation clients still dismiss skip prompts. CloseMessageBox()
+            // is only for newly introduced prompts such as Wait-for-DUT.
+            //
             // Warning: Changing the following string without adapting the LogDataReceived function in CTT class ZatsTestWorker
             // breaks the confirmation buttons in CTT!
             WriteLine("»SKIP:DISABLE«");
@@ -97,6 +101,8 @@ namespace Zats.Services
 
         public void CloseMessageBox()
         {
+            // Warning: Changing the following string without adapting the LogDataReceived function in CTT class ZatsTestWorker
+            // breaks closing confirmation UI / remote popups in CTT!
             WriteLine("»MESSAGEBOX:CLOSE«");
         }
 

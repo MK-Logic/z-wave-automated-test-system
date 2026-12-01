@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// SPDX-FileCopyrightText: Silicon Laboratories Inc. https://www.silabs.com
+// SPDX-FileCopyrightText: Silicon Laboratories Inc. <https://www.silabs.com>
 using System;
 using System.Linq;
 using System.Net;
@@ -33,6 +33,9 @@ namespace ZipTransportIntegrationTests
         private IDtlsListener _dtlsListener;
         private ManualResetEvent _waitForDataEvent;
         private Thread _clientReceiveThread;
+        // Set from the listener's own callbacks: a client completed the handshake, and that client is gone again.
+        private ManualResetEvent _listenerClientConnected;
+        private ManualResetEvent _listenerClientClosed;
 
         public IPAddress GetFirstLocalIPAddress(AddressFamily addressFamily)
         {
@@ -68,6 +71,8 @@ namespace ZipTransportIntegrationTests
             {
                 _dtlsListener = new DtlsListener();
                 _dtlsListener.DataReceived += OnListenerDataReceived;
+                _dtlsListener.ClientConnected += OnListenerClientConnected;
+                _dtlsListener.ClientClosed += OnListenerClientClosed;
                 int errorCode = _dtlsListener.Start(PskKey, ipAddress, PortNo);
                 Assert.AreEqual(0, errorCode);
                 _dtlsClient = new DtlsClient();
@@ -77,9 +82,55 @@ namespace ZipTransportIntegrationTests
             }
             finally
             {
+                bool clientWasConnected = _dtlsClient.IsConnected;
                 _dtlsClient.Close();
+                WaitUntilListenerReleasedClient(clientWasConnected);
                 _dtlsListener.DataReceived -= OnListenerDataReceived;
+                _dtlsListener.ClientConnected -= OnListenerClientConnected;
+                _dtlsListener.ClientClosed -= OnListenerClientClosed;
                 _dtlsListener.Stop();
+            }
+        }
+
+        // The native listener (ziptrans64.dll) runs one receive thread per DTLS session. That thread
+        // handles the session's packets one after another and, at the end of each handler, retires
+        // the handshake retransmission timer thread once no timeout is pending. DtlsListenerStop joins
+        // the same timer thread. Connect() returns as soon as the client has sent its last handshake
+        // flight, so a Stop() right after it runs while the listener's receive thread is still inside
+        // the handler of that flight; the two threads then join the same std::thread, the loser throws
+        // std::system_error ("no such process") on a native thread, and the whole test host dies with
+        // "Test host process crashed" (vstest.console.exe crash dumps of 2026-10-21). No managed code
+        // can catch that, so a listener is only stopped once its receive thread has demonstrably moved
+        // past the handshake: it delivered a later datagram, or it reported the client's close.
+        private void OnListenerClientConnected(string address, ushort portNo)
+        {
+            SetEventSafely(_listenerClientConnected);
+        }
+
+        private void OnListenerClientClosed(string address, ushort portNo)
+        {
+            SetEventSafely(_listenerClientClosed);
+        }
+
+        // For a test that stops the listener while the client is still connected: a datagram the
+        // listener has delivered proves that its receive thread has completed the handshake handler.
+        private void WaitUntilListenerCompletedHandshake()
+        {
+            Assert.IsTrue(_listenerClientConnected.WaitOne(Timeout), "The listener did not report the connected client in time.");
+            _waitForDataEvent.Reset();
+            Assert.AreEqual(_dataToSend.Length, _dtlsClient.Send(_dataToSend));
+            Assert.IsTrue(_waitForDataEvent.WaitOne(Timeout), "The listener did not deliver the probe datagram in time.");
+            _waitForDataEvent.Reset();
+        }
+
+        // For the common teardown, which closes the client first: the listener reporting that close
+        // means its receive thread has handled a packet that came after the handshake. Not asserted,
+        // a failure of the test itself must not be hidden by its teardown.
+        private void WaitUntilListenerReleasedClient(bool clientWasConnected)
+        {
+            if (_dtlsListener.Listening && (clientWasConnected || _listenerClientConnected.WaitOne(0)))
+            {
+                _listenerClientClosed.WaitOne(Timeout);
             }
         }
 
@@ -91,7 +142,7 @@ namespace ZipTransportIntegrationTests
                 PortNo = portNo,
                 RawData = data
             };
-            _waitForDataEvent.Set();
+            SetWaitEvent();
         }
 
         private void ClientReceiveThread()
@@ -106,11 +157,38 @@ namespace ZipTransportIntegrationTests
             }
         }
 
+        // The DTLS callbacks arrive on the native library's own thread and can still be delivered
+        // after the test has finished and TearDown has disposed the event. An exception thrown on
+        // that thread cannot be caught by the test and takes the whole test host down, so a late
+        // signal is dropped instead.
+        private static void SetEventSafely(ManualResetEvent waitEvent)
+        {
+            if (waitEvent == null)
+            {
+                return;
+            }
+            try
+            {
+                waitEvent.Set();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        private void SetWaitEvent()
+        {
+            SetEventSafely(_waitForDataEvent);
+        }
+
         [SetUp]
         public void SetUp()
         {
             _waitForDataEvent = new ManualResetEvent(false);
-            _clientReceiveThread = new Thread(ClientReceiveThread);
+            _listenerClientConnected = new ManualResetEvent(false);
+            _listenerClientClosed = new ManualResetEvent(false);
+            // Background: a Receive() that never returns must not keep the test host alive at exit.
+            _clientReceiveThread = new Thread(ClientReceiveThread) { IsBackground = true };
             _listenerReceivedData = null;
         }
 
@@ -120,6 +198,10 @@ namespace ZipTransportIntegrationTests
             _clientReceiveThread = null;
             _waitForDataEvent.Close();
             _waitForDataEvent = null;
+            _listenerClientConnected.Close();
+            _listenerClientConnected = null;
+            _listenerClientClosed.Close();
+            _listenerClientClosed = null;
         }
 
         [Test]
@@ -158,7 +240,7 @@ namespace ZipTransportIntegrationTests
                 _dtlsClient.Connected += (client) =>
                     {
                         isConnected = true;
-                        _waitForDataEvent.Set();
+                        SetWaitEvent();
                     };
                 var result = _dtlsClient.Connect(PskKey, _address.ToString(), PortNo);
                 _waitForDataEvent.WaitOne(Timeout);
@@ -176,7 +258,7 @@ namespace ZipTransportIntegrationTests
                 _dtlsClient.Connected += (client) =>
                 {
                     isConnected = true;
-                    _waitForDataEvent.Set();
+                    SetWaitEvent();
                 };
                 var result = _dtlsClient.Connect(PskKey, _address.ToString(), PortNo);
                 _waitForDataEvent.WaitOne(Timeout);
@@ -195,7 +277,7 @@ namespace ZipTransportIntegrationTests
                 _dtlsListener.ClientConnected += (address, port) =>
                     {
                         connectionCreated = true;
-                        _waitForDataEvent.Set();
+                        SetWaitEvent();
                     };
                 _dtlsClient.Connect(PskKey, _address.ToString(), PortNo);
                 _waitForDataEvent.WaitOne(Timeout);
@@ -213,7 +295,7 @@ namespace ZipTransportIntegrationTests
                 _dtlsListener.ClientConnected += (address, port) =>
                 {
                     connectionCreated = true;
-                    _waitForDataEvent.Set();
+                    SetWaitEvent();
                 };
                 _dtlsClient.Connect(PskKey, _address.ToString(), PortNo);
                 _waitForDataEvent.WaitOne(Timeout);
@@ -233,7 +315,7 @@ namespace ZipTransportIntegrationTests
                 _dtlsListener.ClientClosed += (address, port) =>
                 {
                     connectionClosed = true;
-                    _waitForDataEvent.Set();
+                    SetWaitEvent();
                 };
                 _dtlsClient.Connect(PskKey, _address.ToString(), PortNo);
                 _dtlsClient.Close();
@@ -252,7 +334,7 @@ namespace ZipTransportIntegrationTests
                 _dtlsListener.ClientClosed += (address, port) =>
                 {
                     connectionClosed = true;
-                    _waitForDataEvent.Set();
+                    SetWaitEvent();
                 };
                 _dtlsClient.Connect(PskKey, _address.ToString(), PortNo);
                 _dtlsClient.Close();
@@ -272,7 +354,7 @@ namespace ZipTransportIntegrationTests
                 _dtlsClient.Closed += (client) =>
                 {
                     connectionClosed = true;
-                    _waitForDataEvent.Set();
+                    SetWaitEvent();
                 };
                 _dtlsClient.Connect(PskKey, _address.ToString(), PortNo);
                 _dtlsClient.Close();
@@ -291,7 +373,7 @@ namespace ZipTransportIntegrationTests
                 _dtlsClient.Closed += (client) =>
                 {
                     connectionClosed = true;
-                    _waitForDataEvent.Set();
+                    SetWaitEvent();
                 };
                 _dtlsClient.Connect(PskKey, _address.ToString(), PortNo);
                 _dtlsClient.Close();
@@ -353,7 +435,7 @@ namespace ZipTransportIntegrationTests
                     _clientReceiveThread.Start();
                     int sent = _dtlsListener.ResponseTo(_dataToReceive, _listenerReceivedData.Address, _listenerReceivedData.PortNo);
                     Assert.AreEqual(_dataToReceive.Length, sent);
-                    _clientReceiveThread.Join();
+                    Assert.IsTrue(_clientReceiveThread.Join(Timeout), "The client did not receive the response in time.");
                     Assert.IsTrue(_receivedData.SequenceEqual(_dataToReceive));
                 }
             }, _address);
@@ -373,7 +455,7 @@ namespace ZipTransportIntegrationTests
                     _clientReceiveThread.Start();
                     int sent = _dtlsListener.ResponseTo(_dataToReceive, _listenerReceivedData.Address, _listenerReceivedData.PortNo);
                     Assert.AreEqual(_dataToReceive.Length, sent);
-                    _clientReceiveThread.Join();
+                    Assert.IsTrue(_clientReceiveThread.Join(Timeout), "The client did not receive the response in time.");
                     Assert.IsTrue(_receivedData.SequenceEqual(_dataToReceive));
                 }
             }, _address);
@@ -390,12 +472,13 @@ namespace ZipTransportIntegrationTests
                 _dtlsClient.Closed += (client) =>
                 {
                     connectionClosed = true;
-                    _waitForDataEvent.Set();
+                    SetWaitEvent();
                 };
                 _dtlsClient.Connect(PskKey, _address.ToString(), PortNo);
+                WaitUntilListenerCompletedHandshake();
                 _clientReceiveThread.Start();
                 _dtlsListener.Stop();
-                _clientReceiveThread.Join();
+                Assert.IsTrue(_clientReceiveThread.Join(Timeout), "Receive() did not return after the listener stopped.");
                 _waitForDataEvent.WaitOne(Timeout);
                 Assert.IsTrue(connectionClosed);
             }, _address);
@@ -411,12 +494,13 @@ namespace ZipTransportIntegrationTests
                 _dtlsClient.Closed += (client) =>
                 {
                     connectionClosed = true;
-                    _waitForDataEvent.Set();
+                    SetWaitEvent();
                 };
                 _dtlsClient.Connect(PskKey, _address.ToString(), PortNo);
+                WaitUntilListenerCompletedHandshake();
                 _clientReceiveThread.Start();
                 _dtlsListener.Stop();
-                _clientReceiveThread.Join();
+                Assert.IsTrue(_clientReceiveThread.Join(Timeout), "Receive() did not return after the listener stopped.");
                 _waitForDataEvent.WaitOne(Timeout);
                 Assert.IsTrue(connectionClosed);
             }, _address);
@@ -457,7 +541,7 @@ namespace ZipTransportIntegrationTests
                 Assert.AreEqual(dataFirst.Length, clientFirst.Send(dataFirst));
                 Assert.AreEqual(dataSecond.Length, clientSecond.Send(dataSecond));
 
-                WaitHandle.WaitAll(_dataReceivedEvents);
+                Assert.IsTrue(WaitHandle.WaitAll(_dataReceivedEvents, Timeout), "Not every listener received its data in time.");
 
                 Assert.IsNotNull(_dataOnFirstListener);
                 Assert.IsTrue(_dataOnFirstListener.SequenceEqual(dataFirst));
@@ -484,14 +568,14 @@ namespace ZipTransportIntegrationTests
         {
             _dataOnFirstListener = new byte[arg1.Length];
             Array.Copy(arg1, _dataOnFirstListener, arg1.Length);
-            _dataReceivedEvents[0].Set();
+            SetEventSafely(_dataReceivedEvents?[0]);
         }
 
         void ListenerSecond_DataReceived(byte[] arg1, string arg2, ushort arg3)
         {
             _dataOnSecondListener = new byte[arg1.Length];
             Array.Copy(arg1, _dataOnSecondListener, arg1.Length);
-            _dataReceivedEvents[1].Set();
+            SetEventSafely(_dataReceivedEvents?[1]);
         }
 
         //private ManualResetEvent[] _dataReceivedEvents;
@@ -528,8 +612,10 @@ namespace ZipTransportIntegrationTests
 
                 var firstClientThread = new Thread(RunClient);
                 var secondClientThread = new Thread(RunClient);
-                firstClientThread.Start(new RunClientData { localAddress = "172.27.22.10", localPortNo = 41230, destAddress = "172.27.22.5", destPortNo = 41230, data = dataFirst });
-                secondClientThread.Start(new RunClientData { localAddress = "172.27.22.10", localPortNo = 41230, destAddress = "172.27.22.5", destPortNo = 41231, data = dataSecond });
+                firstClientThread.Start(new RunClientData
+                    { localAddress = address, localPortNo = 41230, destAddress = address, destPortNo = 41230, data = dataFirst });
+                secondClientThread.Start(new RunClientData
+                    { localAddress = address, localPortNo = 41230, destAddress = address, destPortNo = 41231, data = dataSecond });
                 firstClientThread.Join();
                 secondClientThread.Join();
 

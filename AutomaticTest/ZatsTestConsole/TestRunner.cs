@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// SPDX-FileCopyrightText: Silicon Laboratories Inc. https://www.silabs.com
-// SPDX-FileCopyrightText: Z-Wave Alliance https://z-wavealliance.org
+// SPDX-FileCopyrightText: Silicon Laboratories Inc. <https://www.silabs.com>
+// SPDX-FileCopyrightText: Z-Wave Alliance <https://z-wavealliance.org>
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -187,7 +187,7 @@ namespace ZatsTestConsole
                 ZatsInstruments = new ZatsInstruments();
                 ZatsInstruments.Instruments = new[]
                 {
-                    new ZatsInstrument(){ Type = InstrumentTypes.PsuE364x, SName="192.168.0.198", SType="RawTCP" }
+                    new ZatsInstrument(){ Type = InstrumentTypes.PsuE364x, SName="192.0.2.1", SType="RawTCP" }
                 };
                 if (zatsXmlRoot != null)
                 {

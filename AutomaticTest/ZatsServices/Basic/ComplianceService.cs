@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// SPDX-FileCopyrightText: Silicon Laboratories Inc. https://www.silabs.com
-// SPDX-FileCopyrightText: Z-Wave Alliance https://z-wavealliance.org
+// SPDX-FileCopyrightText: Silicon Laboratories Inc. <https://www.silabs.com>
+// SPDX-FileCopyrightText: Z-Wave Alliance <https://z-wavealliance.org>
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -390,8 +390,10 @@ namespace Zats.Services
 
             Device device = DeviceManager.GetDevice(nodeNumber);
             DeviceManager.DisableSmartStart(nodeNumber);
+            DeviceManager.SetNodeInformationForLearnMode(nodeNumber);
             Thread.Sleep(500);
             var learnRes = device.SetLearnMode(ZWave.Enums.LearnModes.LearnModeClassic, false, 30000);
+            DeviceManager.SetNodeInformationByKeys(device);
             DeviceManager.EnableSmartStart(nodeNumber);
             var inclusionRes = (InclusionResult)replaceToken.WaitCompletedSignal();
             ret = new BasicActionResult.IncludeNodeWithLearnMode(inclusionRes, learnRes);

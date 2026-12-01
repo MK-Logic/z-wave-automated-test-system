@@ -1,6 +1,6 @@
-/// SPDX-License-Identifier: BSD-3-Clause
-/// SPDX-FileCopyrightText: Silicon Laboratories Inc. https://www.silabs.com
-/// SPDX-FileCopyrightText: Z-Wave Alliance https://z-wavealliance.org
+// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-FileCopyrightText: Silicon Laboratories Inc. <https://www.silabs.com>
+// SPDX-FileCopyrightText: Z-Wave Alliance <https://z-wavealliance.org>
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -272,7 +272,6 @@ namespace Zats.Services
             List<BasicToken.ResponseData> returnTokens = new List<BasicToken.ResponseData>();
 
             List<byte> beforeInclusionCCs = commandClassSupportList.Where(x => x.SecureExclusive == false && x.CommandClassId != COMMAND_CLASS_BASIC.ID).Select(x => x.CommandClassId).ToList();
-            List<byte> unsecureCCs = commandClassSupportList.Where(x => x.Secure == false && x.CommandClassId != COMMAND_CLASS_BASIC.ID).Select(x => x.CommandClassId).ToList();
             List<byte> secureCCs = commandClassSupportList.Where(x => x.Secure == true && x.CommandClassId != COMMAND_CLASS_BASIC.ID).Select(x => x.CommandClassId).ToList();
 
             byte supervisionVersion = 0;
@@ -283,7 +282,6 @@ namespace Zats.Services
                 superVisionToken.SetSupervisionReportCallbacks(supervisionCallbacks);
 
                 beforeInclusionCCs.Add(COMMAND_CLASS_SUPERVISION.ID);
-                unsecureCCs.Add(COMMAND_CLASS_SUPERVISION.ID);
                 supervisionVersion = 1;
             }
 
@@ -305,7 +303,6 @@ namespace Zats.Services
             {
                 AddCrc16(deviceNumber);
                 beforeInclusionCCs.Add(COMMAND_CLASS_CRC_16_ENCAP.ID);
-                unsecureCCs.Add(COMMAND_CLASS_CRC_16_ENCAP.ID);
                 crc16Version = 1;
             }
             AddResponseEx(deviceNumber,
@@ -323,7 +320,6 @@ namespace Zats.Services
             if (securityVersions.HasFlag(SecurityVersions.S0))
             {
                 beforeInclusionCCs.Add(COMMAND_CLASS_SECURITY.ID);
-                unsecureCCs.Add(COMMAND_CLASS_SECURITY.ID);
                 s0Version = 1;
             }
             AddResponseEx(deviceNumber,
@@ -338,7 +334,6 @@ namespace Zats.Services
             if (securityVersions.HasFlag(SecurityVersions.S2))
             {
                 beforeInclusionCCs.Add(COMMAND_CLASS_SECURITY_2.ID);
-                unsecureCCs.Add(COMMAND_CLASS_SECURITY_2.ID);
                 s2Version = securityVersions.HasFlag(SecurityVersions.S2V2) ? (byte)2 : (byte)1;
             }
             AddResponseEx(deviceNumber,
@@ -354,7 +349,6 @@ namespace Zats.Services
             {
                 AddTransportService(deviceNumber);
                 beforeInclusionCCs.Add(COMMAND_CLASS_TRANSPORT_SERVICE.ID);
-                unsecureCCs.Add(COMMAND_CLASS_TRANSPORT_SERVICE.ID);
                 transportServiceVersion = 2;
             }
             AddResponseEx(deviceNumber,
@@ -366,13 +360,15 @@ namespace Zats.Services
                         new COMMAND_CLASS_VERSION.VERSION_COMMAND_CLASS_GET() { requestedCommandClass = COMMAND_CLASS_TRANSPORT_SERVICE.ID }, 3);
 
             beforeInclusionCCs = GetDistinctOrderedCCIds(beforeInclusionCCs);
-            unsecureCCs = GetDistinctOrderedCCIds(unsecureCCs);
             secureCCs = GetDistinctOrderedCCIds(secureCCs);
 
-            //byte[] afterInclusionCCs = beforeInclusionCCs.Where(x => !secureCCs.Contains(x)).ToArray(); // general alternative for unsecureCCs, would work as well
-            ActionResult res = device.ApplicationNodeInformation((ZWave.Enums.DeviceOptions)deviceOptions, genericDeviceClass, specificDeviceClass, unsecureCCs.ToArray());
-            device.Network.SetApplicationNodeInformation((ZWave.Enums.DeviceOptions)deviceOptions, genericDeviceClass, specificDeviceClass, beforeInclusionCCs.ToArray());
-            res = device.ApplicationNodeInformationCmdClasses(beforeInclusionCCs.ToArray(), unsecureCCs.ToArray(), secureCCs.ToArray());
+            // Tools Core reports the securely supported Command Classes among the ones it is given, so it gets the SecureExclusive
+            // ones too, and the device keeps them out of every NIF.
+            List<byte> allCCs = GetDistinctOrderedCCIds(beforeInclusionCCs.Union(secureCCs).ToList());
+            byte[] secureExclusiveCCs = allCCs.Except(beforeInclusionCCs).ToArray();
+            DeviceManager.SetNodeInformation(
+                device, (ZWave.Enums.DeviceOptions)deviceOptions, genericDeviceClass, specificDeviceClass, allCCs.ToArray(), secureCCs.ToArray(),
+                secureExclusiveCCs);
 
             AssociationSupportData associationSupportData = (commandClassSupportList.ToList().Find(x => x.CommandClassId == COMMAND_CLASS_ASSOCIATION.ID) as AssociationSupport)?.AssociationSupportData;
 
@@ -1004,18 +1000,25 @@ namespace Zats.Services
                     Log(Environment.NewLine, LogLevels.Information);
                     DeviceManager.MessageBox.ShowDutInteraction("The DUT is not responding. Wake up the DUT!");
 
-                    ExpectDataResult result = sender.ExpectData(new COMMAND_CLASS_WAKE_UP_V2.WAKE_UP_NOTIFICATION(), 600000); // 10 minutes
-                    BasicResult.ExpectData wakeupNotification = new BasicActionResult.ExpectData(result);
-
-                    Log(Environment.NewLine, LogLevels.Information);
-
-                    if (result.IsStateCompleted)
+                    try
                     {
-                        Log("DUT is awake, continuing Test Case...", LogLevels.Information);
+                        ExpectDataResult result = sender.ExpectData(new COMMAND_CLASS_WAKE_UP_V2.WAKE_UP_NOTIFICATION(), 600000); // 10 minutes
+                        BasicResult.ExpectData wakeupNotification = new BasicActionResult.ExpectData(result);
+
+                        Log(Environment.NewLine, LogLevels.Information);
+
+                        if (result.IsStateCompleted)
+                        {
+                            Log("DUT is awake, continuing Test Case...", LogLevels.Information);
+                        }
+                        else
+                        {
+                            Log("No Wake Up Notification has been received!", LogLevels.Error);
+                        }
                     }
-                    else
+                    finally
                     {
-                        Log("No Wake Up Notification has been received!", LogLevels.Error);
+                        DeviceManager.MessageBox.CloseMessageBox();
                     }
                 }
             }
@@ -1896,12 +1899,7 @@ namespace Zats.Services
 
             Device device = DeviceManager.GetDevice(deviceNumber);
 
-            ActionResult AppNodeInfo = device.ApplicationNodeInformation(devOpt, (byte)generic, specific, FullCc.ToArray());
-            ActionResult AppNodeInfoCmd = device.ApplicationNodeInformationCmdClasses(FullCc.ToArray(),
-                StandardClasses.ToArray(), SecuredClasses.ToArray());
-
-            device.Network.SetApplicationNodeInformation(devOpt, (byte)generic, specific, FullCc.ToArray());
-            device.Network.SetSecureCommandClasses(new NodeTag(device.Id), SecuredClasses.ToArray());
+            DeviceManager.SetNodeInformation(device, devOpt, (byte)generic, specific, FullCc.ToArray(), SecuredClasses.ToArray());
 
             return SetApplicationResponse(deviceNumber, Library, FullCc.ToArray(), wakeUpInterval, zwavePlusVersion);
         }
@@ -2051,13 +2049,7 @@ namespace Zats.Services
 
             Device device = DeviceManager.GetDevice(deviceNumber);
 
-            ActionResult appNodeInfo = device.ApplicationNodeInformation(devOpt, generic, specific, FullCc.ToArray());
-            ActionResult AppNodeInfoCmd = device.ApplicationNodeInformationCmdClasses(FullCc.ToArray(),
-                standardClasses.ToArray(), securedClasses.ToArray());
-
-            device.Network.SetApplicationNodeInformation(devOpt, generic, specific, FullCc.ToArray());
-            device.Network.SetSecureCommandClasses(new NodeTag(device.Id), securedClasses.ToArray());
-
+            DeviceManager.SetNodeInformation(device, devOpt, generic, specific, FullCc.ToArray(), securedClasses.ToArray());
 
             return SetApplicationQuirkResponse(deviceNumber, library, FullCc.ToArray(), wakeUpInterval, zwavePlusVersion);
 
@@ -2148,9 +2140,7 @@ namespace Zats.Services
 
             Device device = DeviceManager.GetDevice(deviceNumber);
 
-            ActionResult AppNodeInfo = device.ApplicationNodeInformation(devOpt, generic, specific, FullCc.ToArray());
-            ActionResult AppNodeInfoCmd = device.ApplicationNodeInformationCmdClasses(FullCc.ToArray(),
-                StandardClasses.ToArray(), SecuredClasses.ToArray());
+            DeviceManager.SetNodeInformation(device, devOpt, generic, specific, FullCc.ToArray(), SecuredClasses.ToArray());
         }
 
         public BasicToken.Void[] SetApplicationResponse(Alias deviceNumber, LibTypes Library, byte[] FullCmd)

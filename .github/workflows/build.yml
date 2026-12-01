@@ -1,6 +1,6 @@
 # YAML -*- mode: yaml; tab-width: 2; indent-tabs-mode: nil; coding: utf-8 -*-
 # SPDX-License-Identifier: BSD-3-Clause
-# SPDX-FileCopyrightText: Z-Wave Alliance https://z-wavealliance.org
+# SPDX-FileCopyrightText: Z-Wave Alliance <https://z-wavealliance.org>
 ---
 name: Build Z-Wave Automated Test System (ZATS)
 
@@ -24,7 +24,7 @@ jobs:
           debian_packages: reuse yamllint
 
       - name: Check out repository code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Legal check
         run: reuse lint
@@ -53,11 +53,12 @@ jobs:
       # live under z-wave-tools-core\Tests and are covered by the Tools Core CI.
       Tests_Dir: ${{github.workspace}}\z-wave-automated-test-system\Tests
       Results_Path: ${{github.workspace}}\test-results-net-framework
+      Dumps_Path: ${{github.workspace}}\crash-dumps-net-framework
       Artifact_Path: ${{github.workspace}}\z-wave-automated-test-system\AutomaticTest\ZatsTestConsole\artifacts
 
     steps:
       - name: Checkout z-wave-automated-test-system
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: 'z-wave-automated-test-system'
           submodules: "recursive"
@@ -70,10 +71,10 @@ jobs:
         shell: bash
 
       - name: Add MSBuild.exe to Path
-        uses: microsoft/setup-msbuild@v1.1
+        uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3.0.0
 
       - name: Add VSTest.Console.exe to Path
-        uses: darenm/Setup-VSTest@v1.2
+        uses: darenm/Setup-VSTest@3a16d909a1f3bbc65b52f8270d475d905e7d3e44 # v1.3
 
       - name: Restore NuGet Packages for Z-Wave Tools Core Solution
         run: |
@@ -89,6 +90,19 @@ jobs:
           MSBuild.exe ${{env.Solution_Path}} -property:Platform="${{env.TargetPlatform}}"
           -property:Configuration=${{env.Configuration}} -verbosity:minimal
           -p:DebugType=None -p:DebugSymbols=false
+
+      # Windows Error Reporting writes a mini dump (DumpType 1: a few MB, with the
+      # native stack of the faulting thread) of any process that crashes, such as
+      # a test host taken down by a fault in the native DTLS library. Without it
+      # the log only says "Test host process crashed". Uploaded on failure only,
+      # see "Upload Crash Dumps".
+      - name: Enable Crash Dumps
+        run: |
+          New-Item -ItemType Directory -Force "${{env.Dumps_Path}}" | Out-Null
+          $key = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpFolder -Value "${{env.Dumps_Path}}" -PropertyType ExpandString -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpType -Value 1 -PropertyType DWord -Force | Out-Null
 
       # One vstest.console.exe call for all assemblies: it runs them one after
       # another, so the DtlsClient tests never have two hosts on the same fixed
@@ -112,7 +126,7 @@ jobs:
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: zats-test-results-net-framework
           path: ${{env.Results_Path}}/*.trx
@@ -120,6 +134,17 @@ jobs:
           # Only warn: this step also runs when the build failed before a single
           # trx was written, and an upload error would then bury the real failure.
           if-no-files-found: warn
+
+      # Skipped on a green run; on a red run without a crash (a plain test
+      # failure) the folder is empty and the step ends quietly.
+      - name: Upload Crash Dumps
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zats-crash-dumps-net-framework
+          path: ${{env.Dumps_Path}}/*.dmp
+          retention-days: 5
+          if-no-files-found: ignore
 
       # The tool ships the applications and their dependencies. Collect them from
       # the projects that are not tests, so no test assembly can reach the
@@ -139,7 +164,7 @@ jobs:
           }
 
       - name: Upload published artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ZatsTestConsole
           # Windows only tool
@@ -166,15 +191,16 @@ jobs:
       # live under z-wave-tools-core\Tests and are covered by the Tools Core CI.
       Tests_Dir: ${{github.workspace}}\z-wave-automated-test-system\Tests
       Results_Path: ${{github.workspace}}\test-results-netcore
+      Dumps_Path: ${{github.workspace}}\crash-dumps-netcore
     steps:
       - name: Checkout z-wave-automated-test-system
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: 'z-wave-automated-test-system'
           submodules: "recursive"
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
 
@@ -185,6 +211,15 @@ jobs:
       # Z-Wave Tools Core CI; windows-latest provides the .NET Framework 4.8 tooling.
       - name: Build (all target frameworks)
         run: dotnet build ${{env.Solution_Path}} -c Debug --no-restore
+
+      # See the .NET Framework job for what this is for.
+      - name: Enable Crash Dumps
+        run: |
+          New-Item -ItemType Directory -Force "${{env.Dumps_Path}}" | Out-Null
+          $key = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpFolder -Value "${{env.Dumps_Path}}" -PropertyType ExpandString -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpType -Value 1 -PropertyType DWord -Force | Out-Null
 
       # Run every ZATS-owned netcore test project (auto-discovered under Tests, so new
       # ZATS test projects are picked up without editing this workflow). Tools Core unit
@@ -221,7 +256,7 @@ jobs:
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: zats-test-results-netcore
           path: ${{env.Results_Path}}/*.trx
@@ -229,3 +264,14 @@ jobs:
           # Only warn: this step also runs when the build failed before a single
           # trx was written, and an upload error would then bury the real failure.
           if-no-files-found: warn
+
+      # Skipped on a green run; on a red run without a crash (a plain test
+      # failure) the folder is empty and the step ends quietly.
+      - name: Upload Crash Dumps
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zats-crash-dumps-netcore
+          path: ${{env.Dumps_Path}}/*.dmp
+          retention-days: 5
+          if-no-files-found: ignore

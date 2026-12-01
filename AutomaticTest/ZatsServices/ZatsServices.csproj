@@ -207,6 +207,7 @@
     <Compile Include="Enums\RunModes.cs" />
     <Compile Include="Enums\ZnifferChannelConfig.cs" />
     <Compile Include="InstrumentMappingAttribute.cs" />
+    <Compile Include="InternalsVisibleTo.cs" />
     <Compile Include="Enums\ConfigurationModes.cs" />
     <Compile Include="Enums\DcdcModes.cs" />
     <Compile Include="Enums\InclusionStatus.cs" />
@@ -431,6 +432,7 @@
     <Compile Include="DeviceManagerBase.cs" />
     <Compile Include="ReportManager.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
+    <Compile Include="ZatsVersionInfo.cs" />
     <Compile Include="Properties\Resources.Designer.cs">
       <AutoGen>True</AutoGen>
       <DesignTime>True</DesignTime>

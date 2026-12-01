@@ -1,6 +1,6 @@
-/// SPDX-License-Identifier: BSD-3-Clause
-/// SPDX-FileCopyrightText: Silicon Laboratories Inc. <https://www.silabs.com>
-/// SPDX-FileCopyrightText: Z-Wave Alliance <https://z-wavealliance.org>
+// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-FileCopyrightText: Silicon Laboratories Inc. <https://www.silabs.com>
+// SPDX-FileCopyrightText: Z-Wave Alliance <https://z-wavealliance.org>
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -175,6 +175,15 @@ namespace Zats.Services
         internal BasicResult.Void SoftReset(DeviceHostClient deviceHostClient, Alias deviceAlias)
         {
             var device = deviceHostClient.SClient as Device;
+            // The listener for the Serial API Started callback restores the device after a restart it does on its own. This Soft
+            // Reset restores the device itself, so the listener pauses until the device has started again.
+            bool listensForSerialApiStarted = deviceHostClient.SerialApiStartedToken != null;
+            if (listensForSerialApiStarted)
+            {
+                device.Cancel(deviceHostClient.SerialApiStartedToken);
+                deviceHostClient.SerialApiStartedToken = null;
+            }
+
             var startToken = device.Expect(new ByteIndex[] { 0x00, 0x0A }, 4000, null); // UZB needs more time than dev boards
             ActionResult res = device.SoftReset();
             var startRes = startToken.WaitCompletedSignal();
@@ -190,6 +199,12 @@ namespace Zats.Services
             {
                 (deviceHostClient.SClient as Device).SerialApiSetNodeIdBaseType(2);
             }
+
+            if (listensForSerialApiStarted)
+            {
+                ListenForSerialApiStarted(deviceHostClient, device);
+            }
+
             return new BasicActionResult.Void(res);
         }
 
@@ -1896,6 +1911,45 @@ namespace Zats.Services
                 client.GetMaxPayloadSize();
                 client.GetMaxLRPayloadSize();
             }
+            ListenForSerialApiStarted(item, client);
+        }
+
+        /// <summary>
+        /// Listens for the Serial API Started callback of the device and restores what a restart of the Serial API undoes: The 16-bit
+        /// NodeId base type, and for an End Device Serial API the NodeId and keys of the own node and the NIF inclusion state they
+        /// select. Cancels the listener of a previous client of the same host first. Logs a restoring command that fails.
+        /// </summary>
+        internal void ListenForSerialApiStarted(DeviceHostClient item, Device client)
+        {
+            if (item.SerialApiStartedToken != null)
+            {
+                client.Cancel(item.SerialApiStartedToken);
+            }
+
+            item.SerialApiStartedToken = client.Listen(new ByteIndex[] { 0x00, 0x0A }, data =>
+            {
+                // The callback arrives on the session thread, and the restoring commands wait for their responses.
+                Task.Run(() =>
+                {
+                    try
+                    {
+                        Log($"Serial API started at {item.DeviceAlias}, restoring the NodeId base type and the own node", LogLevels.Diagnostic);
+                        if (!IsOptionDisabled(ZWaveSet.NodeIdBase2, item.DeviceAlias))
+                        {
+                            LogFailedCommand(item.DeviceAlias, client.SerialApiSetNodeIdBaseType(2), "Setting the NodeId base type");
+                        }
+
+                        if (client.Library.IsSerialApiEndDevice())
+                        {
+                            SetNodeInformationByKeys(client, true);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Log($"Restoring {item.DeviceAlias} after the Serial API start failed: {ex.Message}", LogLevels.Error);
+                    }
+                });
+            });
         }
 
         private List<Tuple<UnknownDevice, DeviceHost, int>> GetCompatibilityByChipSeriesTable(IEnumerable<UnknownDevice> requiredList, IEnumerable<DeviceHost> availableList)
@@ -2233,6 +2287,183 @@ namespace Zats.Services
                     smartStartToken.Result = res;
                     smartStartToken.SetCompletedSignal();
                 }
+            }
+        }
+
+        /// <summary>
+        /// Whether the device is set up as an end device (not a controller Generic Device Class) with S2 Access Control enabled.
+        /// </summary>
+        private bool IsAccessEndDevice(Device device)
+        {
+            byte generic = device.Network.GetNodeInfo().Generic;
+            bool isController = generic == (byte)GenericTypes.GENERIC_CONTROLLER || generic == (byte)GenericTypes.STATIC_CONTROLLER;
+            return !isController && device.Network.IsEnabledS2_ACCESS;
+        }
+
+        private readonly ConcurrentDictionary<Device, object> _nodeInformationLocks = new ConcurrentDictionary<Device, object>();
+
+        /// <summary>
+        /// Returns the lock that serializes the NIF inclusion state changes and NIF writes of the device, which the Learn Mode paths
+        /// and the restore after a Serial API start do from different threads.
+        /// </summary>
+        private object GetNodeInformationLock(Device device)
+        {
+            return _nodeInformationLocks.GetOrAdd(device, _ => new object());
+        }
+
+        /// <summary>
+        /// Sets the NIF inclusion state to <see cref="InclusionStates.NotIncluded"/> and writes the NIF, for a Learn Mode.
+        /// </summary>
+        internal void SetNodeInformationForLearnMode(Alias deviceAlias)
+        {
+            Device device = GetDevice(deviceAlias);
+            lock (GetNodeInformationLock(device))
+            {
+                device.Network.SetNifInclusionState(InclusionStates.NotIncluded, IsAccessEndDevice(device));
+                if (HasNifCommandClasses(device))
+                {
+                    WriteNodeInformation(device);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Sets the NIF inclusion state from the NodeId and keys of the device and writes the NIF.
+        /// </summary>
+        /// <param name="readOwnNode">
+        /// Whether to read the NodeId and keys of an End Device Serial API from the chip first, which holds them. The read and the
+        /// NIF write share the lock of the device, so no other NIF write comes between.
+        /// </param>
+        internal void SetNodeInformationByKeys(Device device, bool readOwnNode = false)
+        {
+            lock (GetNodeInformationLock(device))
+            {
+                if (readOwnNode && device.Library.IsSerialApiEndDevice())
+                {
+                    Alias deviceAlias = Devices.FirstOrDefault(d => d.Value.SClient == device).Key;
+                    LogFailedCommand(deviceAlias, device.MemoryGetId(), "Reading the NodeId and keys");
+                }
+
+                device.Network.SetNifInclusionStateByKeys(IsAccessEndDevice(device));
+                if (HasNifCommandClasses(device))
+                {
+                    WriteNodeInformation(device);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Sets the NIF inclusion state from the NodeId and keys of the device after a Learn Mode, writes the NIF and enables
+        /// SmartStart again if asked. Logs an exception of either step instead of throwing it.
+        /// </summary>
+        /// <param name="readOwnNode">
+        /// Whether to read the NodeId and keys of an End Device Serial API from the chip first, for a Learn Mode operation that
+        /// does not read them itself.
+        /// </param>
+        internal void CompleteLearnMode(Alias deviceAlias, Device device, bool readOwnNode, bool enableSmartStart)
+        {
+            try
+            {
+                SetNodeInformationByKeys(device, readOwnNode);
+            }
+            catch (Exception ex)
+            {
+                Log($"Writing the NIF of {deviceAlias} after the Learn Mode failed: {ex.Message}", LogLevels.Error);
+            }
+
+            if (!enableSmartStart)
+            {
+                return;
+            }
+
+            try
+            {
+                EnableSmartStart(deviceAlias);
+            }
+            catch (Exception ex)
+            {
+                Log($"Enabling SmartStart at {deviceAlias} after the Learn Mode failed: {ex.Message}", LogLevels.Error);
+            }
+        }
+
+        private readonly ConcurrentDictionary<Device, byte[]> _secureExclusiveCommandClasses = new ConcurrentDictionary<Device, byte[]>();
+
+        /// <summary>
+        /// Sets the device classes, the Command Classes and the securely supported Command Classes of the device, sets the NIF
+        /// inclusion state from the NodeId and keys of the device and writes the NIF.
+        /// </summary>
+        /// <param name="secureExclusiveCommandClasses">
+        /// The securely supported Command Classes the device advertises in no NIF, whatever its inclusion state is; null for none.
+        /// </param>
+        internal void SetNodeInformation(Device device, ZWave.Enums.DeviceOptions deviceOptions, byte genericDeviceClass, byte specificDeviceClass,
+            byte[] commandClasses, byte[] secureCommandClasses, byte[] secureExclusiveCommandClasses = null)
+        {
+            lock (GetNodeInformationLock(device))
+            {
+                _secureExclusiveCommandClasses[device] = secureExclusiveCommandClasses ?? new byte[0];
+                device.Network.SetApplicationNodeInformation(deviceOptions, genericDeviceClass, specificDeviceClass, commandClasses);
+                device.Network.SetSecureCommandClasses(secureCommandClasses);
+                device.Network.SetNifInclusionStateByKeys(IsAccessEndDevice(device));
+                WriteNodeInformation(device);
+            }
+        }
+
+        /// <summary>
+        /// Whether the NIF of the current inclusion state holds a Command Class.
+        /// </summary>
+        private static bool HasNifCommandClasses(Device device)
+        {
+            byte[] nifCommandClasses = device.Network.GetNifCommandClasses();
+            return nifCommandClasses != null && nifCommandClasses.Length > 0;
+        }
+
+        /// <summary>
+        /// Writes the NIF Command Classes of the current inclusion state to the Serial API. A controller Serial API sends this
+        /// list in every state. An End Device Serial API selects among its lists by its own keys, so it gets the NIF without keys
+        /// and the non-securely and securely supported Command Classes as well. Logs a write that fails.
+        /// </summary>
+        private void WriteNodeInformation(Device device)
+        {
+            NodeInfo nodeInfo = device.Network.GetNodeInfo();
+            byte[] nifCommandClasses = GetAdvertisedCommandClasses(device, device.Network.GetNifCommandClasses());
+
+            Alias deviceAlias = Devices.FirstOrDefault(d => d.Value.SClient == device).Key;
+            LogFailedCommand(deviceAlias,
+                device.ApplicationNodeInformation(nodeInfo.DeviceOptions, nodeInfo.Generic, nodeInfo.Specific, nifCommandClasses),
+                "Writing the NIF");
+            if (device.IsEndDeviceApi)
+            {
+                LogFailedCommand(deviceAlias,
+                    device.ApplicationNodeInformationCmdClasses(
+                        GetAdvertisedCommandClasses(device, device.Network.GetNifCommandClasses(InclusionStates.IncludedNonSecurely)),
+                        device.Network.GetNonSecureCommandClasses(),
+                        device.Network.GetSupportedSecureCommandClasses()),
+                    "Writing the Command Class lists");
+            }
+        }
+
+        /// <summary>
+        /// Returns the given NIF Command Classes without the ones the device advertises in no NIF.
+        /// </summary>
+        private byte[] GetAdvertisedCommandClasses(Device device, byte[] nifCommandClasses)
+        {
+            if (nifCommandClasses == null || !_secureExclusiveCommandClasses.TryGetValue(device, out byte[] secureExclusiveCommandClasses))
+            {
+                return nifCommandClasses;
+            }
+
+            return nifCommandClasses.Where(x => !secureExclusiveCommandClasses.Contains(x)).ToArray();
+        }
+
+        /// <summary>
+        /// Logs a command of the device that did not complete, with the state of its result. Skips a null result, which a command
+        /// returns on a chip that does not support it.
+        /// </summary>
+        private void LogFailedCommand(Alias deviceAlias, ActionResult result, string action)
+        {
+            if (result != null && !result)
+            {
+                Log($"{action} at {deviceAlias} failed with {result.State}", LogLevels.Error);
             }
         }
 
@@ -2592,6 +2823,10 @@ namespace Zats.Services
         public IApplicationClient ZClient { get; set; }
         public DevKits DevKit { get; set; }
         public ConfigurationItem ConfigurationItem { get; set; }
+        /// <summary>
+        /// The listener for the Serial API Started callback of the Serial API device, null before the device is set up.
+        /// </summary>
+        public ActionToken SerialApiStartedToken { get; set; }
         public DeviceHostClient(DeviceHost deviceHost)
             : this(deviceHost, null, null)
         {
