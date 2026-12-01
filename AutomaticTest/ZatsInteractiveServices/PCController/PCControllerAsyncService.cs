@@ -446,6 +446,11 @@ namespace Zats.Services
             throw new NotImplementedException();
         }
 
+        public BasicToken.SendData SendDataMulti(Alias senderNumber, Node[] nodes, byte[] data, TransmitOptions txOptions, SubstituteFlags Flags)
+        {
+            throw new NotImplementedException();
+        }
+
         public BasicToken.ExpectSmartStartAdd ExpectSmartStartAdd(Alias controllerNumber, int timeoutMs)
         {
             if (PCControllerDeviceManager.HasDevice(controllerNumber))
