@@ -383,6 +383,32 @@ namespace Zats.Services
             }
         }
 
+        /// <summary>
+        /// Returns the running Command Class support of the given type on the given end point of the device: The one added to
+        /// the device, otherwise the one a device setup started, or null when the device has none.
+        /// </summary>
+        public T GetCommandClassSupport<T>(Alias deviceNumber, byte endPoint = 0) where T : CommandClassSupport
+        {
+            Device device = GetDevice(deviceNumber);
+
+            T addedSupport = CCSupportContainers
+                .Where(x => x.Device == device && x.CommandClassSupport is T && x.CommandClassSupport.DstNode.EndPointId == endPoint)
+                .Select(x => (T)x.CommandClassSupport)
+                .FirstOrDefault();
+            if (addedSupport != null)
+            {
+                return addedSupport;
+            }
+
+            lock (_setupCommandClassSupports)
+            {
+                return _setupCommandClassSupports
+                    .Where(x => x.Device == device && x.CommandClassSupport is T && x.CommandClassSupport.DstNode.EndPointId == endPoint)
+                    .Select(x => (T)x.CommandClassSupport)
+                    .LastOrDefault();
+            }
+        }
+
         public void CancelAllRunningSupportCommands(Alias deviceNumber)
         {
             Device device = GetDevice(deviceNumber);
@@ -475,8 +501,58 @@ namespace Zats.Services
             ccSupport.DstNode = new NodeTag(0, endPoint);
 
 
+            // A support of the same type and Command Class that an earlier setup started on this end point would keep answering
+            // with its own data, so the new one replaces it.
+            if (CancelSetupCommandClassSupports(device, ccSupport, endPoint) && ccSupport is AssociationSupport)
+            {
+                // AddCommandClassSupport waits the same time after it canceled an Association support.
+                Thread.Sleep(2000);
+            }
+
             var tokenSupport = device.ExecuteAsync(ccSupport, null);
+
+            lock (_setupCommandClassSupports)
+            {
+                _setupCommandClassSupports.Add(new ActionTokenForDeviceContainer
+                {
+                    ActionToken = tokenSupport,
+                    Device = device,
+                    ActionType = ccSupport.GetType(),
+                    CommandClassSupport = ccSupport
+                });
+            }
         }
+
+        /// <summary>
+        /// Cancels the supports of the type and Command Class of the given one that <see cref="EnableCommandClassSupport"/>
+        /// started on the given end point of the device. Returns whether there was one.
+        /// </summary>
+        private bool CancelSetupCommandClassSupports(Device device, CommandClassSupport ccSupport, byte endPoint)
+        {
+            List<ActionTokenForDeviceContainer> replacedSupports;
+            lock (_setupCommandClassSupports)
+            {
+                replacedSupports = _setupCommandClassSupports
+                    .Where(x => x.Device == device && x.ActionType == ccSupport.GetType()
+                        && x.CommandClassSupport.CommandClassId == ccSupport.CommandClassId
+                        && x.CommandClassSupport.DstNode.EndPointId == endPoint)
+                    .ToList();
+                _setupCommandClassSupports.RemoveAll(x => replacedSupports.Contains(x));
+            }
+
+            foreach (ActionTokenForDeviceContainer replacedSupport in replacedSupports)
+            {
+                device.Cancel(replacedSupport.ActionToken);
+            }
+
+            return replacedSupports.Count > 0;
+        }
+
+        /// <summary>
+        /// The Command Class supports started through <see cref="EnableCommandClassSupport"/>, each with its device and its
+        /// token. They stay out of the list of the added supports, which the Version support and the cancel methods read.
+        /// </summary>
+        private readonly List<ActionTokenForDeviceContainer> _setupCommandClassSupports = new List<ActionTokenForDeviceContainer>();
 
         public void EnableFirmwareUpdateSupport(Alias[] deviceNumbers, byte version)
         {
@@ -898,36 +974,91 @@ namespace Zats.Services
 
         private void InitDevicesPassive(List<DeviceHostClient> availableDevices, List<UnknownDevice> requiredDevices, string configPath)
         {
-            var tempRemovedAvailableList = new ConcurrentBag<DeviceHostClient>();
-            var tempRemovedRequiredList = new ConcurrentBag<UnknownDevice>();
-            Parallel.ForEach(requiredDevices, requiredDev =>
+            // The library of a host is known once its version was read. A host is filled only when a requirement comes to look
+            // at its library, so that a host no requirement asks for stays untouched. The requirements claim their hosts in a
+            // fixed order: First the ones that name a network state without an alias, then the ones that name an alias, last
+            // the ones that take any free host of their library, each of the three by the number of the device.
+            var filledDevices = new HashSet<DeviceHostClient>();
+            Libraries GetLibrary(DeviceHostClient availableDev)
             {
-                DeviceHostClient matchedAvailableDevice = availableDevices.FirstOrDefault(availableDev =>
+                if (filledDevices.Add(availableDev))
+                {
+                    FillDeviceHostClient(availableDev);
+                }
+
+                return availableDev.Library;
+            }
+
+            var matchedPairs = new List<Tuple<UnknownDevice, DeviceHostClient>>();
+            var freeDevices = availableDevices.ToList();
+            foreach (UnknownDevice requiredDev in requiredDevices.OrderBy(GetMatchingRank).ThenBy(x => x.DeviceAlias.Value))
+            {
+                DeviceHostClient matchedAvailableDevice = freeDevices.FirstOrDefault(availableDev =>
                     // Alias of available device must be present.
                     !string.IsNullOrEmpty(availableDev.Host.Alias) &&
                     // Check required alias if specified, otherwise accept any.
                     (requiredDev.HasAlias == false ||
                     availableDev.Host.Alias.Equals(requiredDev.Alias, StringComparison.InvariantCulture)) &&
                     // Check required network state if specified, otherwise accept any.
-                    (requiredDev.NetworkState == NodeNetworkState.Undefined || requiredDev.NetworkState == availableDev.Host.NetworkState));
+                    (requiredDev.NetworkState == NodeNetworkState.Undefined || requiredDev.NetworkState == availableDev.Host.NetworkState) &&
+                    GetLibrary(availableDev) != Libraries.NoLib &&
+                    // A requirement that names its host by alias takes it whatever its library.
+                    (requiredDev.HasAlias || IsRequiredLibrary(requiredDev, availableDev.Library)));
 
                 if (matchedAvailableDevice != null)
                 {
-                    FillDeviceHostClient(matchedAvailableDevice);
-                    if (matchedAvailableDevice.Library != Libraries.NoLib)
-                    {
-                        InitDeviceHostClient(matchedAvailableDevice);
-                        AddOrReplaceDevice(requiredDev.DeviceAlias, matchedAvailableDevice);
-                        tempRemovedRequiredList.Add(requiredDev);
-                        tempRemovedAvailableList.Add(matchedAvailableDevice);
-                        LoadConfigurationItem(matchedAvailableDevice, configPath);
-                        InitNodes(matchedAvailableDevice);
-                    }
+                    matchedPairs.Add(Tuple.Create(requiredDev, matchedAvailableDevice));
+                    freeDevices.Remove(matchedAvailableDevice);
                 }
+            }
+
+            Parallel.ForEach(matchedPairs, pair =>
+            {
+                InitDeviceHostClient(pair.Item2);
+                AddOrReplaceDevice(pair.Item1.DeviceAlias, pair.Item2);
+                LoadConfigurationItem(pair.Item2, configPath);
+                InitNodes(pair.Item2);
             });
+
             // update input arrays
-            availableDevices.RemoveAll(x => tempRemovedAvailableList.Contains(x));
-            requiredDevices.RemoveAll(x => tempRemovedRequiredList.Contains(x));
+            availableDevices.RemoveAll(x => matchedPairs.Any(pair => pair.Item2 == x));
+            requiredDevices.RemoveAll(x => matchedPairs.Any(pair => pair.Item1 == x));
+        }
+
+        /// <summary>
+        /// Rank of the requirement in the order the requirements claim their hosts: 0 when it names a network state without
+        /// an alias, 1 when it names an alias, 2 when it takes any free host of its library.
+        /// </summary>
+        private static int GetMatchingRank(UnknownDevice requiredDevice)
+        {
+            if (requiredDevice.HasAlias)
+            {
+                return 1;
+            }
+
+            return requiredDevice.NetworkState != NodeNetworkState.Undefined ? 0 : 2;
+        }
+
+        /// <summary>
+        /// Whether the library of a host is one of the libraries the requirement accepts. A requirement that names no library
+        /// accepts every library when it names a network state, and none otherwise. A Controller Serial API host matches any
+        /// Controller Serial API library and an End Device Serial API host any End Device Serial API library, as the firmware
+        /// names of the libraries differ between generations. Every other library matches only itself.
+        /// </summary>
+        private static bool IsRequiredLibrary(UnknownDevice requiredDevice, Libraries library)
+        {
+            if (requiredDevice.Libraries == null || requiredDevice.Libraries.All(x => x == Libraries.NoLib))
+            {
+                return requiredDevice.NetworkState != NodeNetworkState.Undefined;
+            }
+
+            if (requiredDevice.Libraries.Contains(library))
+            {
+                return true;
+            }
+
+            return (library.IsSerialApiController() && requiredDevice.Libraries.Any(x => x.IsSerialApiController()))
+                || (library.IsSerialApiEndDevice() && requiredDevice.Libraries.Any(x => x.IsSerialApiEndDevice()));
         }
 
         internal bool Disconnect(DeviceHostClient deviceHostClient)
@@ -2216,6 +2347,17 @@ namespace Zats.Services
 
         private void FinalizeDevice(DeviceHostClient dhc)
         {
+            lock (_setupCommandClassSupports)
+            {
+                _setupCommandClassSupports.RemoveAll(x => ReferenceEquals(x.Device, dhc.SClient));
+            }
+
+            if (dhc.SClient is Device device)
+            {
+                _defaultSecurityDevices.TryRemove(device, out _);
+                _chosenRequestedKeys.TryRemove(device, out _);
+            }
+
             SilinkManager.Disconnect(dhc);
             dhc.SClient?.Dispose();
             dhc.PClient?.Dispose();
@@ -2309,6 +2451,112 @@ namespace Zats.Services
         private object GetNodeInformationLock(Device device)
         {
             return _nodeInformationLocks.GetOrAdd(device, _ => new object());
+        }
+
+        /// <summary>
+        /// Sets the keys an End Device Serial API requests in its S2 bootstrapping, on the chip and as the enabled Security
+        /// Classes of the view, which decide whether the device is an Access Control end device. The view is unchanged when the
+        /// chip refuses the keys.
+        /// </summary>
+        internal ReturnValueResult SetSecurityInclusionRequestedKeys(Device device, ZWave.Enums.SecuritySchemes[] securitySchemes)
+        {
+            ReturnValueResult result = device.SetSecurityInclusionRequestedKeys(securitySchemes);
+            if (result)
+            {
+                device.Network.IsEnabledS0 = securitySchemes.Contains(ZWave.Enums.SecuritySchemes.S0);
+                device.Network.IsEnabledS2_UNAUTHENTICATED = securitySchemes.Contains(ZWave.Enums.SecuritySchemes.S2_UNAUTHENTICATED);
+                device.Network.IsEnabledS2_AUTHENTICATED = securitySchemes.Contains(ZWave.Enums.SecuritySchemes.S2_AUTHENTICATED);
+                device.Network.IsEnabledS2_ACCESS = securitySchemes.Contains(ZWave.Enums.SecuritySchemes.S2_ACCESS);
+            }
+
+            return result;
+        }
+
+        private readonly ConcurrentDictionary<Device, ZWave.Enums.SecuritySchemes[]> _chosenRequestedKeys =
+            new ConcurrentDictionary<Device, ZWave.Enums.SecuritySchemes[]>();
+
+        /// <summary>
+        /// Sets the keys a test case chooses for an End Device Serial API to request in its S2 bootstrapping, on the chip and
+        /// as the enabled Security Classes of the view, and keeps them as the choice the later setups of the device stay within.
+        /// The choice and the view are unchanged when the chip refuses the keys.
+        /// </summary>
+        internal ReturnValueResult ChooseSecurityInclusionRequestedKeys(Device device, ZWave.Enums.SecuritySchemes[] securitySchemes)
+        {
+            ReturnValueResult result = SetSecurityInclusionRequestedKeys(device, securitySchemes);
+            if (result)
+            {
+                _chosenRequestedKeys[device] = securitySchemes;
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// The keys a setup with the given Security versions lets an End Device Serial API request: The keys a test case chose
+        /// for the device, or all keys when it chose none, within the Security versions.
+        /// </summary>
+        internal ZWave.Enums.SecuritySchemes[] GetSetupRequestedKeys(Device device, SecurityVersions securityVersions)
+        {
+            if (!_chosenRequestedKeys.TryGetValue(device, out ZWave.Enums.SecuritySchemes[] chosenKeys))
+            {
+                chosenKeys = ZWave.Enums.SecuritySchemeSet.ALL;
+            }
+
+            return chosenKeys
+                .Where(x => securityVersions.HasFlag(x == ZWave.Enums.SecuritySchemes.S0 ? SecurityVersions.S0 : SecurityVersions.S2))
+                .ToArray();
+        }
+
+        private readonly ConcurrentDictionary<Device, bool> _defaultSecurityDevices = new ConcurrentDictionary<Device, bool>();
+
+        /// <summary>
+        /// Lets the given End Device Serial API send the commands that name no Security Class at its highest granted one, see
+        /// <see cref="GetDefaultSecuritySchemes"/>.
+        /// </summary>
+        internal void EnableDefaultSecurity(Device device)
+        {
+            _defaultSecurityDevices[device] = true;
+        }
+
+        /// <summary>
+        /// Lets the given device send the commands that name no Security Class as the caller built them.
+        /// </summary>
+        internal void DisableDefaultSecurity(Device device)
+        {
+            _defaultSecurityDevices.TryRemove(device, out _);
+        }
+
+        /// <summary>
+        /// Whether the device sends a command that names no Security Class at a class its chip holds:
+        /// <see cref="EnableDefaultSecurity"/> was called for it and its send settings do not deny security.
+        /// </summary>
+        internal bool UsesDefaultSecurity(Alias deviceNumber, Device device)
+        {
+            return _defaultSecurityDevices.ContainsKey(device) && SendDataSettings.GetSecure(deviceNumber) != false;
+        }
+
+        /// <summary>
+        /// The Security Classes at which the device sends a command that names none, highest first: The keys the chip of an End
+        /// Device Serial API holds, when <see cref="EnableDefaultSecurity"/> was called for the device and its send settings do
+        /// not deny security. Empty for every other device, whose commands go out as the caller built them, and for a device
+        /// without keys.
+        /// </summary>
+        internal ZWave.Enums.SecuritySchemes[] GetDefaultSecuritySchemes(Alias deviceNumber, Device device)
+        {
+            if (!UsesDefaultSecurity(deviceNumber, device))
+            {
+                return new ZWave.Enums.SecuritySchemes[0];
+            }
+
+            // The chip holds the keys and the enabled Security Classes of the view are the requested ones, so the chip is asked.
+            GetSecurityKeysResult securityKeys = device.GetSecurityKeys();
+            if (!securityKeys || securityKeys.SecuritySchemes == null)
+            {
+                Log($"Device {deviceNumber} did not report the keys it holds, so its command gets no Security Class", LogLevels.Warning);
+                return new ZWave.Enums.SecuritySchemes[0];
+            }
+
+            return ZWave.Enums.SecuritySchemeSet.ALL.Where(x => securityKeys.SecuritySchemes.Contains(x)).ToArray();
         }
 
         /// <summary>

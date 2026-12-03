@@ -268,6 +268,8 @@ namespace Zats.Services
             Configuration.ConfigurationItem configuration = null)
         {
             Device device = DeviceManager.GetDevice(deviceNumber);
+            // The last setup of a device decides how it sends the commands that name no Security Class.
+            DeviceManager.DisableDefaultSecurity(device);
             List<BasicToken.ResponseData> returnTokens = new List<BasicToken.ResponseData>();
 
             List<byte> beforeInclusionCCs = commandClassSupportList.Where(x => x.SecureExclusive == false && x.CommandClassId != COMMAND_CLASS_BASIC.ID).Select(x => x.CommandClassId).ToList();
@@ -788,19 +790,32 @@ namespace Zats.Services
             AddOrModifySecurityConfigured(deviceNumber, securityVersions, null, false, supportedCC);
         }
 
-        public TasksAccessPoint SetupControllerDeviceConfigured(Alias deviceNumber, bool multiChannel, bool supervision, bool crc16, SecurityVersions securityVersions,
-            bool transportService, bool overwriteConfig = false)
+        /// <summary>
+        /// Sets the device up as the ZATS device of a test case with the Command Class support the parameters select. Handles a
+        /// Controller Serial API and an End Device Serial API; each gets the device class, role type and icon of its kind unless
+        /// the caller chooses the role type, and the keys of an End Device Serial API stay on the chip.
+        /// </summary>
+        public TasksAccessPoint SetupDeviceConfigured(Alias deviceNumber, bool multiChannel, bool supervision, bool crc16, SecurityVersions securityVersions,
+            bool transportService, bool overwriteConfig = false, RoleTypes? roleType = null)
         {
-            Device controllerDevice = DeviceManager.GetDevice(deviceNumber);
+            Device device = DeviceManager.GetDevice(deviceNumber);
+            // An End Device Serial API in the network of the DUT, included by the DUT, keeps the end device identity the DUT
+            // interviewed: Binary Switch, Always On End Node, and no Inclusion Controller Command Class.
+            bool isEndDevice = device.Library.IsSerialApiEndDevice();
             if (overwriteConfig)
             {
                 DeviceManager.ConfigurationClear(deviceNumber);
             }
 
+            bool isNewSetup = overwriteConfig || DeviceManager.ConfigurationIsEmpty(deviceNumber);
+            RoleTypes deviceRoleType = roleType ?? GetSetupRoleType(deviceNumber, device, isEndDevice, overwriteConfig, isNewSetup);
+
             // Prepare NIF
-            var deviceOptions = DeviceOptions.Listening; // for CSC Role Type [RT:01.11.0004.1]
-            // Generic Controller DT (ZWPv2) [DT:32.11.0001.1]
-            byte genericType = (byte)GenericTypes.GENERIC_CONTROLLER;
+            // The role types the setup chooses set the listening flag: Central Static Controller [RT:01.11.0004.1], Sub Static
+            // Controller [RT:02.11.0003.1] and Always On End Node [RT:06.11.0003.1].
+            var deviceOptions = DeviceOptions.Listening;
+            // Generic Controller DT (ZWPv2) [DT:32.11.0001.1] for a controller, Binary Switch for an end device.
+            byte genericType = (byte)(isEndDevice ? GenericTypes.SWITCH_BINARY : GenericTypes.GENERIC_CONTROLLER);
             byte specificType = SpecificTypes.NOT_USED;
 
             // Prepare CC Support Data
@@ -812,12 +827,13 @@ namespace Zats.Services
                         new byte[] { COMMAND_CLASS_DEVICE_RESET_LOCALLY.ID, COMMAND_CLASS_DEVICE_RESET_LOCALLY.DEVICE_RESET_LOCALLY_NOTIFICATION.ID }),
                     },
             };
+            byte[] iconType = isEndDevice ? new byte[] { 0x07, 0x00 } : new byte[] { 0x01, 0x00 };
             var zwpInfoSuppData = new ZWavePlusInfoSupportData()
             {
-                RoleType = RoleTypes.CONTROLLER_CENTRAL_STATIC,
+                RoleType = deviceRoleType,
                 NodeType = NodeTypes.ZWAVEPLUS_NODE,
-                InstallerIconType = new byte[] { 0x01, 0x00 },
-                UserIconType = new byte[] { 0x01, 0x00 }
+                InstallerIconType = iconType,
+                UserIconType = iconType
             };
 
             // Prepare Supported CCs
@@ -832,8 +848,8 @@ namespace Zats.Services
             byte versionSuppVersion = 3;
             bool isVersionSuppSecure = true;
 
-            // Setup Controller Device
-            if (overwriteConfig || DeviceManager.ConfigurationIsEmpty(deviceNumber))
+            // Setup Device
+            if (isNewSetup)
             {
                 var supportedCCs = new List<CommandClassSupport>();
                 supportedCCs.AddRange(new CommandClassSupport[]
@@ -844,9 +860,13 @@ namespace Zats.Services
                     //basicSupp, // Do not add Basic CC. [DT:32.11.0004.1]
                     deviceResetLocallySupp,
                     manSpecSupp,
-                    fakeInclCtrlSupp,
                     new VersionSupport(supportedCCs)                        { Version = versionSuppVersion, Secure = isVersionSuppSecure },
                 });
+                if (!isEndDevice)
+                {
+                    supportedCCs.Insert(supportedCCs.Count - 1, fakeInclCtrlSupp);
+                }
+
                 if (multiChannel)
                 {
                     supportedCCs.Add(mcaSupp);
@@ -863,8 +883,7 @@ namespace Zats.Services
                     transportService,
                     supportedCCs);
 
-                controllerDevice.Network.SetRoleType(ZWave.Enums.RoleTypes.CONTROLLER_CENTRAL_STATIC);
-                controllerDevice.Network.SetNodeType(ZWave.Enums.NodeTypes.ZWAVEPLUS_NODE);
+                device.Network.SetNodeType(ZWave.Enums.NodeTypes.ZWAVEPLUS_NODE);
             }
             else
             {
@@ -938,24 +957,98 @@ namespace Zats.Services
                         configuration);
                 }
             }
+
+            // The view holds the role type the Z-Wave Plus Info Report answers with, also when the caller chose one for a device
+            // with a saved configuration.
+            device.Network.SetRoleType((ZWave.Enums.RoleTypes)deviceRoleType);
+
+            if (isEndDevice)
+            {
+                // No host SecurityManager encapsulates the commands of an End Device Serial API, so the services send the ones
+                // that name no Security Class at the highest class the chip holds.
+                DeviceManager.EnableDefaultSecurity(device);
+            }
+
             DeviceManager.ConfigurationUpdate(deviceNumber);
-            return new TasksAccessPoint(controllerDevice);
+            return new TasksAccessPoint(device);
         }
 
-        public TasksAccessPoint SetupControllerDeviceConfigured(Alias deviceNumber)
+        /// <summary>
+        /// Role type the setup gives a device when the caller chooses none: Always On End Node for an End Device Serial API, the
+        /// role type of its place in the network for a controller.
+        /// </summary>
+        private RoleTypes GetSetupRoleType(Alias deviceNumber, Device device, bool isEndDevice, bool overwriteConfig, bool isNewSetup)
         {
-            return SetupControllerDeviceConfigured(deviceNumber, true, true, true, SecurityVersions.S0 | SecurityVersions.S2, true);
+            if (isEndDevice)
+            {
+                return RoleTypes.END_NODE_ALWAYS_ON;
+            }
+
+            return GetControllerSetupRoleType(deviceNumber, device as Controller, overwriteConfig, isNewSetup);
+        }
+
+        /// <summary>
+        /// Role type the setup gives a controller when the caller chooses none. The first rule that applies wins.
+        /// a) Central Static Controller when the caller overwrites the configuration, because the caller resets the controller
+        /// afterwards to start a network.
+        /// b) The role type of its saved configuration when it has one that holds a role type.
+        /// c) Central Static Controller when its Serial API reports it as real primary or as SUC, as a Sub Static Controller
+        /// does not have the SIS functionality [RT:02.11.0004.1].
+        /// d) Sub Static Controller otherwise, so that a DUT without SIS does not hand the SIS role to the ZATS controller.
+        /// </summary>
+        private RoleTypes GetControllerSetupRoleType(Alias deviceNumber, Controller controller, bool overwriteConfig, bool isNewSetup)
+        {
+            if (overwriteConfig)
+            {
+                return RoleTypes.CONTROLLER_CENTRAL_STATIC;
+            }
+
+            if (!isNewSetup)
+            {
+                RoleTypes savedRoleType = (RoleTypes)DeviceManager.GetConfiguration(deviceNumber).Network.GetRoleType();
+                if (savedRoleType != RoleTypes.None)
+                {
+                    return savedRoleType;
+                }
+            }
+
+            bool isRealPrimaryOrSuc = false;
+            if (controller != null)
+            {
+                GetControllerCapabilitiesResult capabilities = controller.GetControllerCapabilities();
+                byte realPrimaryOrSuc = (byte)(ControllerCapabilities.IS_REAL_PRIMARY | ControllerCapabilities.IS_SUC);
+                isRealPrimaryOrSuc = capabilities && (capabilities.ControllerCapability & realPrimaryOrSuc) != 0;
+            }
+
+            return isRealPrimaryOrSuc ? RoleTypes.CONTROLLER_CENTRAL_STATIC : RoleTypes.CONTROLLER_SUB_STATIC;
+        }
+
+        /// <summary>
+        /// Sets the device up as the ZATS device of a test case with Multi Channel, Supervision, CRC-16, S0, S2 and Transport
+        /// Service support, keeping a saved configuration. Handles a Controller Serial API and an End Device Serial API.
+        /// </summary>
+        public TasksAccessPoint SetupDeviceConfigured(Alias deviceNumber)
+        {
+            return SetupDeviceConfigured(deviceNumber, true, true, true, SecurityVersions.S0 | SecurityVersions.S2, true);
         }
 
 
         private readonly TransmitOptions TX_OPTIONS = TransmitOptions.Ack | TransmitOptions.AutoRoute | TransmitOptions.Explore;
 
-        public TasksAccessPoint SetupControllerDeviceConfiguredAndWaitForDut(Alias deviceNumber, Node dutNode, RoleTypes dutRoleType)
+        /// <summary>
+        /// Sets the device up as the ZATS device of a test case and waits for a sleeping DUT to wake up. Handles a Controller
+        /// Serial API and an End Device Serial API.
+        /// </summary>
+        public TasksAccessPoint SetupDeviceConfiguredAndWaitForDut(Alias deviceNumber, Node dutNode, RoleTypes dutRoleType)
         {
-            return SetupControllerDeviceConfiguredAndWaitForDut(deviceNumber, dutNode, dutRoleType, null);
+            return SetupDeviceConfiguredAndWaitForDut(deviceNumber, dutNode, dutRoleType, null);
         }
 
-        public TasksAccessPoint SetupControllerDeviceConfiguredAndWaitForDut(Alias deviceNumber, Node dutNode, RoleTypes dutRoleType, byte? initS2SequenceNumber)
+        /// <summary>
+        /// Sets the device up as the ZATS device of a test case with the given initial S2 sequence number and waits for a sleeping
+        /// DUT to wake up. Handles a Controller Serial API and an End Device Serial API.
+        /// </summary>
+        public TasksAccessPoint SetupDeviceConfiguredAndWaitForDut(Alias deviceNumber, Node dutNode, RoleTypes dutRoleType, byte? initS2SequenceNumber)
         {
             SendDataResult resNop = null;
             Device sender = DeviceManager.GetDevice(deviceNumber);
@@ -978,11 +1071,11 @@ namespace Zats.Services
 
             if (dutHasSleepingRoleType)
             {
-                // Sending the NOP before SetupControllerDeviceConfigured() keeps sleeping devices awake most of the times
+                // Sending the NOP before SetupDeviceConfigured() keeps sleeping devices awake most of the time
                 resNop = sender.SendDataEx(dutNode, nop, (ZWave.Enums.TransmitOptions)TX_OPTIONS, ZWave.Enums.SecuritySchemes.NONE);
             }
 
-            var ret = SetupControllerDeviceConfigured(deviceNumber, true, true, true, SecurityVersions.S0 | SecurityVersions.S2, true);
+            var ret = SetupDeviceConfigured(deviceNumber, true, true, true, SecurityVersions.S0 | SecurityVersions.S2, true);
             SecurityTestSettings.SetInitialS2SequenceNumber(deviceNumber, initS2SequenceNumber);
 
             if (dutHasSleepingRoleType)
@@ -1213,6 +1306,20 @@ namespace Zats.Services
 
             device.Network.SetCommandClasses(newCmdClasses.ToArray());
             device.Network.SetCommandClassesSecureVirtual(newCmdClasses.ToArray());
+
+            if (device.Library.IsSerialApiEndDevice())
+            {
+                // The End Device Serial API bootstraps itself with the keys it requests, so the enabled Security Classes of the
+                // view are its requested keys: The ones a test case chose, or all, within the Security versions of this setup.
+                ZWave.Enums.SecuritySchemes[] requestedKeys = DeviceManager.GetSetupRequestedKeys(device, securityVersions);
+                if (!DeviceManager.SetSecurityInclusionRequestedKeys(device, requestedKeys))
+                {
+                    Log($"Device {deviceNumber} did not take its requested keys: {string.Join(", ", requestedKeys)}", LogLevels.Warning);
+                }
+
+                DeviceManager.ConfigurationUpdate(deviceNumber);
+                return;
+            }
 
             device.Network.IsEnabledS0 = false;
             device.Network.IsEnabledS2_UNAUTHENTICATED = false;
@@ -2475,10 +2582,29 @@ namespace Zats.Services
             CurrentProfile.TempNetKey = tempNetKey;
         }
 
+        /// <summary>
+        /// Sets the role type of the device in its network view and, when the device supports the Z-Wave Plus Info Command
+        /// Class, in the Z-Wave Plus Info Report it answers with.
+        /// </summary>
         public void SetRoleType(Alias deviceNumber, RoleTypes roleType)
         {
             Device device = DeviceManager.GetDevice(deviceNumber);
             device.Network.SetRoleType((ZWave.Enums.RoleTypes)roleType);
+
+            ZWavePlusInfoSupport zwpInfoSupport = DeviceManager.GetCommandClassSupport<ZWavePlusInfoSupport>(deviceNumber);
+            if (zwpInfoSupport?.CommandClassSupportData is ZWavePlusInfoSupportData zwpInfoSupportData && zwpInfoSupportData.RoleType != roleType)
+            {
+                zwpInfoSupport.UpdateSupportData(new ZWavePlusInfoSupportData()
+                {
+                    ZWaveVersion = zwpInfoSupportData.ZWaveVersion,
+                    RoleType = roleType,
+                    V1NodeType = zwpInfoSupportData.V1NodeType,
+                    NodeType = zwpInfoSupportData.NodeType,
+                    InstallerIconType = zwpInfoSupportData.InstallerIconType,
+                    UserIconType = zwpInfoSupportData.UserIconType,
+                    LogLevel = zwpInfoSupportData.LogLevel
+                });
+            }
         }
 
         public Profile GetProfile()

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // SPDX-FileCopyrightText: Silicon Laboratories Inc. <https://www.silabs.com>
+// SPDX-FileCopyrightText: Z-Wave Alliance <https://z-wavealliance.org>
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -1815,7 +1816,7 @@ namespace Zats.Services
         public BasicResult.ReturnValue SetSecurityInclusionRequestedKeys(Alias deviceNumber, SecuritySchemes[] securitySchemes)
         {
             Device device = DeviceManager.GetDevice(deviceNumber);
-            ReturnValueResult res = device.SetSecurityInclusionRequestedKeys((securitySchemes ?? new SecuritySchemes[0])
+            ReturnValueResult res = DeviceManager.ChooseSecurityInclusionRequestedKeys(device, (securitySchemes ?? new SecuritySchemes[0])
                 .Select(x => (ZWave.Enums.SecuritySchemes)x).ToArray());
             return new BasicActionResult.ReturnValue(res);
         }
