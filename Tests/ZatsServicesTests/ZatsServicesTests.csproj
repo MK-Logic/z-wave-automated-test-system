@@ -49,6 +49,7 @@
     <Compile Include="FakeSerialApiTransportLayer.cs" />
     <Compile Include="MappingTests.cs" />
     <Compile Include="NodeInformationTests.cs" />
+    <Compile Include="RequestedKeysTests.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="Dtls1ClientTransportClientTests.cs" />
   </ItemGroup>

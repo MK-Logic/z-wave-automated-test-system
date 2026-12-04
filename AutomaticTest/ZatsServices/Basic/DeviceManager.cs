@@ -200,6 +200,8 @@ namespace Zats.Services
                 (deviceHostClient.SClient as Device).SerialApiSetNodeIdBaseType(2);
             }
 
+            SendRequestedKeysOfView(deviceAlias, deviceHostClient.SClient as Device);
+
             if (listensForSerialApiStarted)
             {
                 ListenForSerialApiStarted(deviceHostClient, device);
@@ -1917,7 +1919,8 @@ namespace Zats.Services
         /// <summary>
         /// Listens for the Serial API Started callback of the device and restores what a restart of the Serial API undoes: The 16-bit
         /// NodeId base type, and for an End Device Serial API the NodeId and keys of the own node and the NIF inclusion state they
-        /// select. Cancels the listener of a previous client of the same host first. Logs a restoring command that fails.
+        /// select. An End Device Serial API also gets the requested keys of its view again. Cancels the listener of a previous
+        /// client of the same host first. Logs a restoring command that fails.
         /// </summary>
         internal void ListenForSerialApiStarted(DeviceHostClient item, Device client)
         {
@@ -1941,6 +1944,7 @@ namespace Zats.Services
 
                         if (client.Library.IsSerialApiEndDevice())
                         {
+                            SendRequestedKeysOfView(item.DeviceAlias, client);
                             SetNodeInformationByKeys(client, true);
                         }
                     }
@@ -2216,6 +2220,11 @@ namespace Zats.Services
 
         private void FinalizeDevice(DeviceHostClient dhc)
         {
+            if (dhc.SClient is Device device)
+            {
+                _chosenRequestedKeys.TryRemove(device, out _);
+            }
+
             SilinkManager.Disconnect(dhc);
             dhc.SClient?.Dispose();
             dhc.PClient?.Dispose();
@@ -2309,6 +2318,82 @@ namespace Zats.Services
         private object GetNodeInformationLock(Device device)
         {
             return _nodeInformationLocks.GetOrAdd(device, _ => new object());
+        }
+
+        /// <summary>
+        /// Sets the keys an End Device Serial API requests in its S2 bootstrapping, on the chip and as the enabled Security
+        /// Classes of the view, which decide whether the device is an Access Control end device, and reads the keys of the own
+        /// node from the chip again. The view is unchanged when the call fails and for a device of another library.
+        /// </summary>
+        internal ReturnValueResult SetSecurityInclusionRequestedKeys(Device device, ZWave.Enums.SecuritySchemes[] securitySchemes)
+        {
+            ReturnValueResult result = device.SetSecurityInclusionRequestedKeys(securitySchemes);
+            if (result && device.Library.IsSerialApiEndDevice())
+            {
+                device.Network.IsEnabledS0 = securitySchemes.Contains(ZWave.Enums.SecuritySchemes.S0);
+                device.Network.IsEnabledS2_UNAUTHENTICATED = securitySchemes.Contains(ZWave.Enums.SecuritySchemes.S2_UNAUTHENTICATED);
+                device.Network.IsEnabledS2_AUTHENTICATED = securitySchemes.Contains(ZWave.Enums.SecuritySchemes.S2_AUTHENTICATED);
+                device.Network.IsEnabledS2_ACCESS = securitySchemes.Contains(ZWave.Enums.SecuritySchemes.S2_ACCESS);
+
+                // Enabling a Security Class adds it to the keys of the own node in the view, while the chip holds the granted keys.
+                Alias deviceAlias = Devices.FirstOrDefault(d => d.Value.SClient == device).Key;
+                LogFailedCommand(deviceAlias, device.GetSecurityKeys(), "Reading the keys");
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// Sends the enabled Security Classes of the view of an End Device Serial API to its chip, as the keys the device requests
+        /// in its S2 bootstrapping, for a chip that has started again. Does nothing for a device of another library. Logs a
+        /// command that fails.
+        /// </summary>
+        private void SendRequestedKeysOfView(Alias deviceAlias, Device device)
+        {
+            if (device == null || !device.Library.IsSerialApiEndDevice())
+            {
+                return;
+            }
+
+            ZWave.Enums.SecuritySchemes[] requestedKeys = ZWave.Enums.SecuritySchemeSet.ALL
+                .Where(x => device.Network.IsSecuritySchemeEnabled(x))
+                .ToArray();
+            LogFailedCommand(deviceAlias, device.SetSecurityInclusionRequestedKeys(requestedKeys), "Setting the requested keys");
+        }
+
+        private readonly ConcurrentDictionary<Device, ZWave.Enums.SecuritySchemes[]> _chosenRequestedKeys =
+            new ConcurrentDictionary<Device, ZWave.Enums.SecuritySchemes[]>();
+
+        /// <summary>
+        /// Sets the keys a test case chooses for an End Device Serial API to request in its S2 bootstrapping, on the chip and
+        /// as the enabled Security Classes of the view, and keeps them as the choice the later setups of the device stay within.
+        /// The choice and the view are unchanged when the call fails and for a device of another library.
+        /// </summary>
+        internal ReturnValueResult ChooseSecurityInclusionRequestedKeys(Device device, ZWave.Enums.SecuritySchemes[] securitySchemes)
+        {
+            ReturnValueResult result = SetSecurityInclusionRequestedKeys(device, securitySchemes);
+            if (result && device.Library.IsSerialApiEndDevice())
+            {
+                _chosenRequestedKeys[device] = securitySchemes;
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// The keys a setup with the given Security versions lets an End Device Serial API request: The keys a test case chose
+        /// for the device, or all keys when it chose none, within the Security versions.
+        /// </summary>
+        internal ZWave.Enums.SecuritySchemes[] GetSetupRequestedKeys(Device device, SecurityVersions securityVersions)
+        {
+            if (!_chosenRequestedKeys.TryGetValue(device, out ZWave.Enums.SecuritySchemes[] chosenKeys))
+            {
+                chosenKeys = ZWave.Enums.SecuritySchemeSet.ALL;
+            }
+
+            return chosenKeys
+                .Where(x => securityVersions.HasFlag(x == ZWave.Enums.SecuritySchemes.S0 ? SecurityVersions.S0 : SecurityVersions.S2))
+                .ToArray();
         }
 
         /// <summary>

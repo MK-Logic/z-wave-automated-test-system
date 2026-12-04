@@ -1214,6 +1214,15 @@ namespace Zats.Services
             device.Network.SetCommandClasses(newCmdClasses.ToArray());
             device.Network.SetCommandClassesSecureVirtual(newCmdClasses.ToArray());
 
+            if (device.Library.IsSerialApiEndDevice())
+            {
+                // The End Device Serial API bootstraps itself with the keys it requests, so the enabled Security Classes of the
+                // view are its requested keys: The ones a test case chose, or all, within the Security versions of this setup.
+                SetRequestedKeys(deviceNumber, device, DeviceManager.GetSetupRequestedKeys(device, securityVersions));
+                DeviceManager.ConfigurationUpdate(deviceNumber);
+                return;
+            }
+
             device.Network.IsEnabledS0 = false;
             device.Network.IsEnabledS2_UNAUTHENTICATED = false;
             device.Network.IsEnabledS2_AUTHENTICATED = false;
@@ -1678,9 +1687,21 @@ namespace Zats.Services
             return device.Network.GetCommandClasses();
         }
 
+        /// <summary>
+        /// Enables the given Security Classes in the view of the device and disables every other one. For an End Device Serial
+        /// API they are its requested keys and are set on the chip as well.
+        /// </summary>
         public void EnableNetworkKey(Alias deviceNumber, IEnumerable<SecuritySchemes> securitySchemes)
         {
             Device device = DeviceManager.GetDevice(deviceNumber);
+            if (device.Library.IsSerialApiEndDevice())
+            {
+                SetRequestedKeys(deviceNumber, device, ZWave.Enums.SecuritySchemeSet.ALL
+                    .Where(x => securitySchemes != null && securitySchemes.Contains((SecuritySchemes)x))
+                    .ToArray());
+                return;
+            }
+
             device.Network.IsEnabledS0 = securitySchemes != null && securitySchemes.Contains(SecuritySchemes.S0);
             device.Network.IsEnabledS2_ACCESS = securitySchemes != null && securitySchemes.Contains(SecuritySchemes.S2_ACCESS);
             device.Network.IsEnabledS2_AUTHENTICATED = securitySchemes != null && securitySchemes.Contains(SecuritySchemes.S2_AUTHENTICATED);
@@ -1688,9 +1709,20 @@ namespace Zats.Services
             device.Network.ResetAndEnableAndSelfRestore();
         }
 
+        /// <summary>
+        /// Enables or disables the given Security Class in the view of the device. For an End Device Serial API the enabled
+        /// Security Classes are its requested keys and are set on the chip as well.
+        /// </summary>
         public void EnableNetworkKey(Alias deviceNumber, SecuritySchemes securityScheme, bool isEnable)
         {
             Device device = DeviceManager.GetDevice(deviceNumber);
+            if (device.Library.IsSerialApiEndDevice())
+            {
+                SetRequestedKeys(deviceNumber, device, ZWave.Enums.SecuritySchemeSet.ALL
+                    .Where(x => (SecuritySchemes)x == securityScheme ? isEnable : device.Network.IsSecuritySchemeEnabled(x))
+                    .ToArray());
+                return;
+            }
 
             switch (securityScheme)
             {
@@ -1712,6 +1744,18 @@ namespace Zats.Services
                     break;
             }
             device.Network.ResetAndEnableAndSelfRestore();
+        }
+
+        /// <summary>
+        /// Sets the keys an End Device Serial API requests in its S2 bootstrapping, on the chip and as the enabled Security
+        /// Classes of the view, and logs a warning when the chip does not take them.
+        /// </summary>
+        private void SetRequestedKeys(Alias deviceNumber, Device device, ZWave.Enums.SecuritySchemes[] requestedKeys)
+        {
+            if (!DeviceManager.SetSecurityInclusionRequestedKeys(device, requestedKeys))
+            {
+                Log($"Device {deviceNumber} did not take its requested keys: {string.Join(", ", requestedKeys)}", LogLevels.Warning);
+            }
         }
 
         public void EnableCSA(Alias deviceNumber, bool isEnable)
