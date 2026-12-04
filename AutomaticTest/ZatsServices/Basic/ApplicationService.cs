@@ -1214,6 +1214,20 @@ namespace Zats.Services
             device.Network.SetCommandClasses(newCmdClasses.ToArray());
             device.Network.SetCommandClassesSecureVirtual(newCmdClasses.ToArray());
 
+            if (device.Library.IsSerialApiEndDevice())
+            {
+                // The End Device Serial API bootstraps itself with the keys it requests, so the enabled Security Classes of the
+                // view are its requested keys: The ones a test case chose, or all, within the Security versions of this setup.
+                ZWave.Enums.SecuritySchemes[] requestedKeys = DeviceManager.GetSetupRequestedKeys(device, securityVersions);
+                if (!DeviceManager.SetSecurityInclusionRequestedKeys(device, requestedKeys))
+                {
+                    Log($"Device {deviceNumber} did not take its requested keys: {string.Join(", ", requestedKeys)}", LogLevels.Warning);
+                }
+
+                DeviceManager.ConfigurationUpdate(deviceNumber);
+                return;
+            }
+
             device.Network.IsEnabledS0 = false;
             device.Network.IsEnabledS2_UNAUTHENTICATED = false;
             device.Network.IsEnabledS2_AUTHENTICATED = false;

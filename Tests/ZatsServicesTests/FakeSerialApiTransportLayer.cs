@@ -13,7 +13,7 @@ namespace ZatsServicesTests
 {
     /// <summary>
     /// A Serial API chip for unit tests. It acknowledges every frame, records the requests of the host, answers the reads of the
-    /// NodeId and of the keys from its own state, and lets a test send frames the chip sends on its own.
+    /// NodeId and of the keys from its own state, accepts the requested keys, and lets a test send frames the chip sends on its own.
     /// </summary>
     internal class FakeSerialApiTransportLayer : ITransportLayer
     {
@@ -25,6 +25,11 @@ namespace ZatsServicesTests
         public const byte CMD_MEMORY_GET_ID = 0x20;
         public const byte CMD_SET_LEARN_MODE = 0x50;
         public const byte CMD_SECURITY_SETUP = 0x9C;
+
+        /// <summary>
+        /// The sub command of Security Setup that sets the keys an End Device Serial API requests in its S2 bootstrapping.
+        /// </summary>
+        public const byte SECURITY_SETUP_SET_REQUESTED_KEYS = 0x05;
 
         private const byte SOF = 0x01;
         private const byte ACK = 0x06;
@@ -138,7 +143,15 @@ namespace ZatsServicesTests
                     toHost.Add(CreateFrame(new byte[] { RESPONSE, CMD_MEMORY_GET_ID, 0xC0, 0x01, 0x02, 0x03, NodeId }));
                     break;
                 case CMD_SECURITY_SETUP:
-                    toHost.Add(CreateFrame(new byte[] { RESPONSE, CMD_SECURITY_SETUP, 0x00, 0x01, SecurityKeysMask }));
+                    if (request.Length > 1 && request[1] == SECURITY_SETUP_SET_REQUESTED_KEYS)
+                    {
+                        toHost.Add(CreateFrame(new byte[] { RESPONSE, CMD_SECURITY_SETUP, SECURITY_SETUP_SET_REQUESTED_KEYS, 0x01, 0x01 }));
+                    }
+                    else
+                    {
+                        toHost.Add(CreateFrame(new byte[] { RESPONSE, CMD_SECURITY_SETUP, 0x00, 0x01, SecurityKeysMask }));
+                    }
+
                     break;
                 case CMD_SETUP:
                     toHost.Add(CreateFrame(new byte[] { RESPONSE, CMD_SETUP, request[1], 0x01 }));

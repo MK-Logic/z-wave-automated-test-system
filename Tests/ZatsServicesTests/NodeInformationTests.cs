@@ -107,7 +107,9 @@ namespace ZatsServicesTests
 
             Assert.IsTrue(WaitFor(() => _chip.GetRequests(FakeSerialApiTransportLayer.CMD_APPL_NODE_INFORMATION_CMD_CLASSES).Length > 0));
             Assert.AreEqual(1, _chip.GetRequests(FakeSerialApiTransportLayer.CMD_SETUP).Length);
-            Assert.AreEqual(1, _chip.GetRequests(FakeSerialApiTransportLayer.CMD_SECURITY_SETUP).Length);
+            byte[][] securitySetups = _chip.GetRequests(FakeSerialApiTransportLayer.CMD_SECURITY_SETUP);
+            Assert.AreEqual(2, securitySetups.Length);
+            Assert.AreEqual(1, securitySetups.Count(x => x[1] == FakeSerialApiTransportLayer.SECURITY_SETUP_SET_REQUESTED_KEYS));
             CollectionAssert.AreEquivalent(new[] { ZWave.Enums.SecuritySchemes.S2_AUTHENTICATED }, endDevice.Network.GetSecuritySchemes());
         }
 
