@@ -1794,6 +1794,9 @@ namespace Zats.Services
             // CC:0083.02.1E.11.002: Do not answer get if there are no KeyLockerEntryTypes supported.
             if (UserCredentialSupportData.KeyLockerEntryTypes.Count == 0) return null;
 
+            // CC:0083.02.20.11.003: Ignore a Get with Entry Slot 0.
+            if (entrySlot == 0) return null;
+
             var supportedEntryType = UserCredentialSupportData.KeyLockerEntryTypes.FirstOrDefault(x => x.EntryType == entryType);
             bool occupied = supportedEntryType?.Entries.FirstOrDefault(x => x.Slot == entrySlot) != null;
 
