@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // SPDX-FileCopyrightText: Silicon Laboratories Inc. <https://www.silabs.com>
+// SPDX-FileCopyrightText: Z-Wave Alliance <https://z-wavealliance.org>
 using System;
 using System.Linq;
 using System.Collections.ObjectModel;
@@ -45,7 +46,7 @@ namespace Zats.Services.Configuration
         {
             ConfigPath = configPath;
             var configItem = new ConfigurationItem(network);
-            string itemFileName = GetItemFileName(network.HomeId, (byte)network.NodeTag.Id);
+            string itemFileName = GetItemFileName(network.HomeId, network.NodeTag.Id);
             FileAccessMonitor.Read(itemFileName, () =>
             {
                 string xmlText = File.ReadAllText(itemFileName);
@@ -73,7 +74,10 @@ namespace Zats.Services.Configuration
             configurationItem.IsEmpty = IsEmpty;
         }
 
-        public static string GetItemFileName(byte[] homeId, byte id)
+        /// <summary>
+        /// Path of the saved configuration of the node with the given HomeId and Node ID.
+        /// </summary>
+        public static string GetItemFileName(byte[] homeId, ushort id)
         {
             var shortName = string.Concat(id.ToString("000"), "_", string.Concat(homeId.Select(x => x.ToString("x2").ToUpper()).ToArray()), ".xml");
             var path = Path.Combine(ConfigPath, "Saved Items");
@@ -100,7 +104,7 @@ namespace Zats.Services.Configuration
             SecuritySettings.NetworkKey.Add(SecuritySettings.NetworkKeys[1]);
             SecuritySettings.NetworkKey.Add(SecuritySettings.NetworkKeys[2]);
 
-            var itemFileName = GetItemFileName(Network.HomeId, (byte)Network.NodeTag.Id);
+            var itemFileName = GetItemFileName(Network.HomeId, Network.NodeTag.Id);
             try
             {
                 var wrapper = new ConfigurationItem(this);
