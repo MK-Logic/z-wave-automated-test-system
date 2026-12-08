@@ -1126,6 +1126,21 @@ namespace Zats.Services
 
         public bool ConfigurationIsEmpty(Alias deviceNumber) => !HasConfiguration(deviceNumber) || Devices[deviceNumber].ConfigurationItem.IsEmpty;
 
+        /// <summary>
+        /// Whether the saved configuration of the device holds the Command Classes of the device itself.
+        /// </summary>
+        public bool ConfigurationHasOwnCommandClasses(Alias deviceNumber)
+        {
+            if (ConfigurationIsEmpty(deviceNumber))
+            {
+                return false;
+            }
+
+            NodeTag ownNode = GetDevice(deviceNumber).Network.NodeTag;
+
+            return Devices[deviceNumber].ConfigurationItem.Node.Any(x => x.NodeTag == ownNode && x.CommandClasses != null && x.CommandClasses.Length > 0);
+        }
+
         public ConfigurationItem GetConfiguration(Alias deviceNumber)
         {
             return Devices[deviceNumber].ConfigurationItem;
@@ -1233,6 +1248,11 @@ namespace Zats.Services
                         device.Network.SetNodeInfo(node, infoRes.NodeInfo);
                     }
                 }
+            }
+            else if (device.Network.NodeTag.Id != 0)
+            {
+                // An End Device Serial API has no node list. The only node it knows is itself.
+                configurationItem.FillNodesNetwork(new[] { device.Network.NodeTag });
             }
         }
 

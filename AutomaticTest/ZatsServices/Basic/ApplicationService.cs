@@ -812,7 +812,10 @@ namespace Zats.Services
                 DeviceManager.ConfigurationClear(deviceNumber);
             }
 
-            bool isNewSetup = overwriteConfig || DeviceManager.ConfigurationIsEmpty(deviceNumber);
+            // A saved configuration that does not hold the Command Classes of an End Device Serial API itself cannot tell which
+            // ones to set up, so the device is set up as new.
+            bool isNewSetup = overwriteConfig || DeviceManager.ConfigurationIsEmpty(deviceNumber)
+                || (isEndDevice && !DeviceManager.ConfigurationHasOwnCommandClasses(deviceNumber));
             RoleTypes deviceRoleType = roleType ?? GetSetupRoleType(deviceNumber, device, isEndDevice, overwriteConfig, isNewSetup);
 
             // Prepare NIF
@@ -822,16 +825,30 @@ namespace Zats.Services
             // Generic Controller DT (ZWPv2) [DT:32.11.0001.1] for a controller, Binary Switch for an end device.
             byte genericType = (byte)(isEndDevice ? GenericTypes.SWITCH_BINARY : GenericTypes.GENERIC_CONTROLLER);
             byte specificType = SpecificTypes.NOT_USED;
+            Configuration.ConfigurationItem configuration = isNewSetup ? null : DeviceManager.GetConfiguration(deviceNumber);
+            // A Binary Switch supports the Binary Switch and the Basic Command Class [DT:09.11.0002.1]. A new end device gets
+            // both; a device with a saved configuration gets them when its saved Command Classes list the Binary Switch Command
+            // Class.
+            bool isBinarySwitch = isNewSetup ? isEndDevice : configuration.Network.HasCommandClass(COMMAND_CLASS_SWITCH_BINARY.ID);
 
             // Prepare CC Support Data
+            var lifelineCommands = new List<byte>
+            {
+                COMMAND_CLASS_DEVICE_RESET_LOCALLY.ID, COMMAND_CLASS_DEVICE_RESET_LOCALLY.DEVICE_RESET_LOCALLY_NOTIFICATION.ID
+            };
+            if (isBinarySwitch)
+            {
+                lifelineCommands.AddRange(new[] { COMMAND_CLASS_SWITCH_BINARY_V2.ID, COMMAND_CLASS_SWITCH_BINARY_V2.SWITCH_BINARY_REPORT.ID });
+            }
+
             var assocSuppData = new AssociationSupportData()
             {
                 AssociationGroups = new List<AssociationGroupEx>
                     {
-                        new AssociationGroupEx(1, 5, "Lifeline", 0x0001,
-                        new byte[] { COMMAND_CLASS_DEVICE_RESET_LOCALLY.ID, COMMAND_CLASS_DEVICE_RESET_LOCALLY.DEVICE_RESET_LOCALLY_NOTIFICATION.ID }),
+                        new AssociationGroupEx(1, 5, "Lifeline", 0x0001, lifelineCommands.ToArray()),
                     },
             };
+            var binarySwitchSuppData = new BinarySwitchSupportData();
             byte[] iconType = isEndDevice ? new byte[] { 0x07, 0x00 } : new byte[] { 0x01, 0x00 };
             var zwpInfoSuppData = new ZWavePlusInfoSupportData()
             {
@@ -846,7 +863,9 @@ namespace Zats.Services
             var agiSupp = new AssociationGroupInfoSupport(assocSuppData) { Version = 3, Secure = true };
             var assocSupp = new AssociationSupport(assocSuppData) { Version = 2, Secure = true };
             var mcaSupp = new MultiChannelAssociationSupport(assocSuppData) { Version = 3, Secure = true };
-            var basicSupp = new BasicSupport() { Version = 2, Secure = true };
+            var binarySwitchSupp = new BinarySwitchSupport(binarySwitchSuppData) { Version = 2, Secure = true };
+            // The Basic Command Class of a Binary Switch is mapped to the Binary Switch Command Class [DT:09.11.0003.1].
+            var basicSupp = new BasicSupport(new BasicSupportData(), isBinarySwitch ? binarySwitchSuppData : null) { Version = 2, Secure = true };
             var deviceResetLocallySupp = new DeviceResetLocallySupport() { Version = 1, Secure = true };
             var manSpecSupp = new ManufacturerSpecificSupport() { Version = 2, Secure = true };
             var fakeInclCtrlSupp = new GenericCcSupport(COMMAND_CLASS_INCLUSION_CONTROLLER.ID) { Version = 1, Secure = false };
@@ -872,6 +891,11 @@ namespace Zats.Services
                     supportedCCs.Insert(supportedCCs.Count - 1, fakeInclCtrlSupp);
                 }
 
+                if (isBinarySwitch)
+                {
+                    supportedCCs.InsertRange(supportedCCs.Count - 1, new CommandClassSupport[] { binarySwitchSupp, basicSupp });
+                }
+
                 if (multiChannel)
                 {
                     supportedCCs.Add(mcaSupp);
@@ -892,8 +916,6 @@ namespace Zats.Services
             }
             else
             {
-                var configuration = DeviceManager.GetConfiguration(deviceNumber);
-
                 var supportedCCs = new List<CommandClassSupport>();
                 if (configuration.Network.HasCommandClass(COMMAND_CLASS_ZWAVEPLUS_INFO.ID))
                 {
@@ -912,7 +934,13 @@ namespace Zats.Services
                 {
                     supportedCCs.Add(mcaSupp);
                 }
-                if (configuration.Network.HasCommandClass(COMMAND_CLASS_BASIC.ID))
+                if (isBinarySwitch)
+                {
+                    supportedCCs.Add(binarySwitchSupp);
+                }
+
+                // The NIF of a Binary Switch does not list the Basic Command Class, so its configuration does not either.
+                if (isBinarySwitch || configuration.Network.HasCommandClass(COMMAND_CLASS_BASIC.ID))
                 {
                     supportedCCs.Add(basicSupp);
                 }
