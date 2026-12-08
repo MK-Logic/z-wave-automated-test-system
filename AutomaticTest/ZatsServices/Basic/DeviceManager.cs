@@ -1137,7 +1137,7 @@ namespace Zats.Services
                 return;
 
             var device = GetDevice(deviceNumber);
-            var itemFileName = ConfigurationItem.GetItemFileName(device.Network.HomeId, (byte)device.Network.NodeTag.Id);
+            var itemFileName = ConfigurationItem.GetItemFileName(device.Network.HomeId, device.Network.NodeTag.Id);
             File.Delete(itemFileName);
         }
 
