@@ -3,7 +3,6 @@
 using Newtonsoft.Json;
 using System;
 using System.ComponentModel;
-using System.Linq;
 using Utils;
 using Zats.Services.CommandClassesImpl;
 using ZWave;
@@ -72,26 +71,28 @@ namespace Zats.Services
                     }
                     else if (command[1] == COMMAND_CLASS_TIME_V3.TIME_SET.ID && isHandlingAllowed)
                     {
-                        ResultForSv = HandleTimeSet(command, sendSrcNode);
+                        ResultForSv = IsReceivedWithHighestScheme(scheme, "TIME_SET")
+                            ? HandleTimeSet(command, sendSrcNode)
+                            : SvResultNames.Failed;
                     }
                     else if (command[1] == COMMAND_CLASS_TIME_V3.TIME_REPORT.ID && isHandlingAllowed)
                     {
                         // CC:008A.03.09.12.001 accept TIME_REPORT for time synchronization
-                        // V3+: only accept reports received with EDE's highest security scheme
-                        if (Version < 3 || scheme == Network.GetHighestSecurityScheme())
+                        if (IsReceivedWithHighestScheme(scheme, "TIME_REPORT"))
                         {
                             HandleTimeReport(command);
                         }
                     }
                     else if (command[1] == COMMAND_CLASS_TIME_V3.DATE_SET.ID && isHandlingAllowed)
                     {
-                        ResultForSv = HandleDateSet(command, sendSrcNode);
+                        ResultForSv = IsReceivedWithHighestScheme(scheme, "DATE_SET")
+                            ? HandleDateSet(command, sendSrcNode)
+                            : SvResultNames.Failed;
                     }
                     else if (command[1] == COMMAND_CLASS_TIME_V3.DATE_REPORT.ID && isHandlingAllowed)
                     {
                         // according to CC:008A.03.09.12.001 accept TIME_REPORT for time synchronization (but not in the spec, yet)
-                        // V3+: only accept reports received with EDE's highest security scheme
-                        if (Version < 3 || scheme == Network.GetHighestSecurityScheme())
+                        if (IsReceivedWithHighestScheme(scheme, "DATE_REPORT"))
                         {
                             HandleDateReport(command);
                         }
@@ -136,6 +137,24 @@ namespace Zats.Services
                 }
                 ResultForSv = SvResultNames.Undefined;
             }
+        }
+
+        /// <summary>
+        /// CC:008A.03.00.41.001 (V3+): Set-type and Report-type commands are only accepted
+        /// if received using the highest granted security scheme of the EDE.
+        /// </summary>
+        private bool IsReceivedWithHighestScheme(ZWave.Enums.SecuritySchemes scheme, string commandName)
+        {
+            var highestScheme = Network.GetHighestSecurityScheme();
+            if (Version < 3 || scheme == highestScheme)
+            {
+                return true;
+            }
+
+            SupportDelegates?.LogMessage?.Invoke(LogLocation.Frontend, LogLevel.Info, string.Format(
+                "{0} CC @ {1}: {2} ignored, received with scheme {3} instead of the highest granted scheme {4}",
+                CommandClassShortName, EndPointName, commandName, scheme, highestScheme));
+            return false;
         }
 
         private SvResultNames HandleTimeSet(COMMAND_CLASS_TIME_V3.TIME_SET command, NodeTag sendSrcNode)
@@ -298,23 +317,7 @@ namespace Zats.Services
                         "{0} CC @ {1}: TIME_GET to NodeId {2} (scheme {3}) prepared",
                         CommandClassShortName, EndPointName, destinationNodeId, scheme);
 
-            if (EndPoint == 0)
-            {
-                ReportDevice.SendDataEx(destinationNodeTag, command, TxOptions, scheme, null);
-            }
-            else
-            {
-                var multichannelEncap = new COMMAND_CLASS_MULTI_CHANNEL_V4.MULTI_CHANNEL_CMD_ENCAP()
-                {
-                    commandClass = command[0],
-                    command = command[1],
-                    parameter = command.Skip(2).ToArray(),
-                };
-                multichannelEncap.properties1.sourceEndPoint = EndPoint;
-                multichannelEncap.properties2.destinationEndPoint = 0;
-
-                ReportDevice.SendDataEx(destinationNodeTag, multichannelEncap, TxOptions, scheme, null);
-            }
+            SendCommand(command, destinationNodeTag, scheme);
 
             CommandClassSupportUtils.ReportAddLog(SupportData.LogLevel,
                         "{0} CC @ {1}: TIME_GET to NodeId {2} (triggered) sent",

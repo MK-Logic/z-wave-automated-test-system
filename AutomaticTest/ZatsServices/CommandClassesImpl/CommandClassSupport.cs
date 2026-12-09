@@ -267,25 +267,38 @@ namespace Zats.Services
                     destinationNodeTag = new NodeTag(destinationNode.NodeId);
                 }
 
-                if (EndPoint == 0 && (!destinationNode.IsMultiChannel || destinationNode.EndPoint == 0))
-                {
-                    // Send asynchronously without waiting for completion.  This should send the reports in the order that they are called in.
-                    ReportDevice.SendDataEx(destinationNodeTag, command, TxOptions, ReportDevice.Network.GetHighestSecurityScheme(), null);
-                }
-                else
-                {
-                    var multichannelEncap = new COMMAND_CLASS_MULTI_CHANNEL_V4.MULTI_CHANNEL_CMD_ENCAP()
-                    {
-                        commandClass = command[0],
-                        command = command[1],
-                        parameter = command.Skip(2).ToArray(),
-                    };
-                    multichannelEncap.properties1.sourceEndPoint = EndPoint;
-                    multichannelEncap.properties2.destinationEndPoint = destinationNodeTag.EndPointId;
+                SendCommand(command, destinationNodeTag);
+            }
+        }
 
-                    // Send asynchronously without waiting for completion. This should send the reports in the order that they are called in.
-                    ReportDevice.SendDataEx(destinationNodeTag, multichannelEncap, TxOptions, ReportDevice.Network.GetHighestSecurityScheme(), null);
-                }
+        /// <summary>
+        /// Send a command from this End Point to destinationNodeTag, Multi Channel encapsulated
+        /// if the source or the destination is an End Point.
+        /// Sends asynchronously without waiting for completion, so commands go out in the order they are called in.
+        /// </summary>
+        /// <param name="command">Command to send</param>
+        /// <param name="destinationNodeTag">Destination Node (and End Point)</param>
+        /// <param name="scheme">Security scheme to send with; null uses the highest granted security scheme</param>
+        protected void SendCommand(byte[] command, NodeTag destinationNodeTag, ZWave.Enums.SecuritySchemes? scheme = null)
+        {
+            ZWave.Enums.SecuritySchemes sendScheme = scheme ?? ReportDevice.Network.GetHighestSecurityScheme();
+
+            if (EndPoint == 0 && destinationNodeTag.EndPointId == 0)
+            {
+                ReportDevice.SendDataEx(destinationNodeTag, command, TxOptions, sendScheme, completedCallback: null);
+            }
+            else
+            {
+                var multichannelEncap = new COMMAND_CLASS_MULTI_CHANNEL_V4.MULTI_CHANNEL_CMD_ENCAP()
+                {
+                    commandClass = command[0],
+                    command = command[1],
+                    parameter = command.Skip(2).ToArray(),
+                };
+                multichannelEncap.properties1.sourceEndPoint = EndPoint;
+                multichannelEncap.properties2.destinationEndPoint = destinationNodeTag.EndPointId;
+
+                ReportDevice.SendDataEx(destinationNodeTag, multichannelEncap, TxOptions, sendScheme, completedCallback: null);
             }
         }
 
