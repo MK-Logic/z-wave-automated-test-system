@@ -71,9 +71,10 @@ namespace Zats.Services
                     }
                     else if (command[1] == COMMAND_CLASS_TIME_V3.TIME_SET.ID && isHandlingAllowed)
                     {
+                        // CC:006C.01.01.11.00F Undefined: Supervision answers NO_SUPPORT if not received with the highest scheme
                         ResultForSv = IsReceivedWithHighestScheme(scheme, "TIME_SET")
                             ? HandleTimeSet(command, sendSrcNode)
-                            : SvResultNames.Failed;
+                            : SvResultNames.Undefined;
                     }
                     else if (command[1] == COMMAND_CLASS_TIME_V3.TIME_REPORT.ID && isHandlingAllowed)
                     {
@@ -85,9 +86,10 @@ namespace Zats.Services
                     }
                     else if (command[1] == COMMAND_CLASS_TIME_V3.DATE_SET.ID && isHandlingAllowed)
                     {
+                        // CC:006C.01.01.11.00F Undefined: Supervision answers NO_SUPPORT if not received with the highest scheme
                         ResultForSv = IsReceivedWithHighestScheme(scheme, "DATE_SET")
                             ? HandleDateSet(command, sendSrcNode)
-                            : SvResultNames.Failed;
+                            : SvResultNames.Undefined;
                     }
                     else if (command[1] == COMMAND_CLASS_TIME_V3.DATE_REPORT.ID && isHandlingAllowed)
                     {
