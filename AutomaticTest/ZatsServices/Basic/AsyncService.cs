@@ -458,12 +458,21 @@ namespace Zats.Services
 
         public BasicToken.SendData SendDataMulti(Alias senderNumber, Node[] nodes, byte[] data, SubstituteFlags Flags)
         {
+            return SendDataMulti(senderNumber, nodes, data, TX_OPTIONS, Flags);
+        }
+
+        /// <summary>
+        /// Sends a multicast with the given transmit options. Without TransmitOptions.Ack the protocol sends no singlecast
+        /// follow-up to the destinations, so that only the multicast frame reaches them.
+        /// </summary>
+        public BasicToken.SendData SendDataMulti(Alias senderNumber, Node[] nodes, byte[] data, TransmitOptions txOptions, SubstituteFlags Flags)
+        {
             SubstituteSettings Settings = new SubstituteSettings((ZWave.Enums.SubstituteFlags)Flags, 55);
             Device sender = DeviceManager.GetDevice(senderNumber);
             ActionToken token = sender.SendDataMulti(
                 nodes.Select(x => (NodeTag)x).ToArray(),
                 data,
-                (ZWave.Enums.TransmitOptions)TX_OPTIONS,
+                (ZWave.Enums.TransmitOptions)txOptions,
                 Settings,
                 null
                 );

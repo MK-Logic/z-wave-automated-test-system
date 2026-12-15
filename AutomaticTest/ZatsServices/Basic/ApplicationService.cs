@@ -750,6 +750,18 @@ namespace Zats.Services
             sm.Resume();
         }
 
+        public void SuspendWakeOnCriticalMessage(Alias deviceNumber)
+        {
+            Device device = DeviceManager.GetDevice(deviceNumber);
+            device.SessionClient.GetSubstituteManager(typeof(WakeOnCriticalMessageManager)).Suspend();
+        }
+
+        public void ResumeWakeOnCriticalMessage(Alias deviceNumber)
+        {
+            Device device = DeviceManager.GetDevice(deviceNumber);
+            device.SessionClient.GetSubstituteManager(typeof(WakeOnCriticalMessageManager)).Resume();
+        }
+
         /// <summary>
         /// Add Security Support (version S0)
         /// </summary>

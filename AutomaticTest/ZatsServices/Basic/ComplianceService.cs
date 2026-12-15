@@ -182,6 +182,7 @@ namespace Zats.Services
                     ZWave.Enums.SubstituteFlags.UseSecurity : ZWave.Enums.SubstituteFlags.DenySecurity;
             }
             var substituteSettings = new SubstituteSettings();
+            substituteSettings.WakeOnCriticalMessageSeverity = SendDataSettings.GetWakeOnCriticalMessageSeverity(senderNumber);
             substituteSettings.S0MaxBytesPerFrameSize = SendDataSettings.GetMaxBytesPerFrameSize(senderNumber);
             substituteSettings.SubstituteFlags = substituteFlags;
             substituteSettings.IsSkipWaitingSendCallbackEnabled = SendDataSettings.GetSkipWaitingSendCallback(senderNumber);

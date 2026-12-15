@@ -46,6 +46,11 @@ namespace Zats.Services
             GetItem(controllerNumber).IsCRC16Enabled = enabled;
         }
 
+        public void SetWakeOnCriticalMessageSeverity(Alias deviceNumber, byte? severity)
+        {
+            GetItem(deviceNumber).WakeOnCriticalMessageSeverity = severity;
+        }
+
         public void SetDstEndPoint(Alias controllerNumber, byte enabled)
         {
             GetItem(controllerNumber).DstEndPoint = enabled;
@@ -143,6 +148,11 @@ namespace Zats.Services
         public bool GetCRC16(Alias controllerNumber)
         {
             return GetItem(controllerNumber).IsCRC16Enabled;
+        }
+
+        public byte? GetWakeOnCriticalMessageSeverity(Alias deviceNumber)
+        {
+            return GetItem(deviceNumber).WakeOnCriticalMessageSeverity;
         }
 
         public bool GetSupressMulticastFollowUp(Alias controllerNumber)
