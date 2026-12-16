@@ -9,6 +9,7 @@ using Utils;
 using Utils.Threading;
 using Utils.UI.Enums;
 using ZWave;
+using ZWave.Devices;
 using ZWave.Security;
 using ZWave.Xml.Application;
 using ZWave.ZnifferApplication;
@@ -241,6 +242,7 @@ namespace Zats.Services
                         }
                     }
                 }
+                mCommandString += NlsFrameText.Details(mWatchPayload);
                 Log(string.Format("{4,7} {0} {1,3} {2,3} {0} {3,11} {0} {5}",
                     "|",
                     mWatchSource,
@@ -380,7 +382,7 @@ namespace Zats.Services
                         }
                         else
                         {
-                            sb.AppendFormat("{0}.Cmd=0x{1:X2}", cmdClass.Name, data[1]);
+                            sb.Append(NlsFrameText.Name(data) ?? string.Format("{0}.Cmd=0x{1:X2}", cmdClass.Name, data[1]));
                         }
                     }
                     else

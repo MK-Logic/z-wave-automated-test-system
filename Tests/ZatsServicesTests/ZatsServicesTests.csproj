@@ -48,6 +48,7 @@
     <Compile Include="DeviceManagerTest.cs" />
     <Compile Include="FakeSerialApiTransportLayer.cs" />
     <Compile Include="MappingTests.cs" />
+    <Compile Include="NlsStateSupportTests.cs" />
     <Compile Include="NodeInformationTests.cs" />
     <Compile Include="RequestedKeysTests.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />

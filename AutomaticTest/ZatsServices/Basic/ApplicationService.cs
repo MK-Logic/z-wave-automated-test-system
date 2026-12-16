@@ -29,6 +29,7 @@ namespace Zats.Services
     public class ApplicationService : ServiceBase, IApplicationService
     {
         Dictionary<int, ActionToken> testResults = new Dictionary<int, ActionToken>();
+        readonly Dictionary<Alias, NlsStateSupport> _nlsStateSupports = new Dictionary<Alias, NlsStateSupport>();
         readonly ZWave.Enums.TransmitOptions TXO = ZWave.Enums.TransmitOptions.TransmitOptionAcknowledge |
             ZWave.Enums.TransmitOptions.TransmitOptionAutoRoute |
             ZWave.Enums.TransmitOptions.TransmitOptionExplore;
@@ -333,7 +334,7 @@ namespace Zats.Services
             if (securityVersions.HasFlag(SecurityVersions.S2))
             {
                 beforeInclusionCCs.Add(COMMAND_CLASS_SECURITY_2.ID);
-                s2Version = 1;
+                s2Version = securityVersions.HasFlag(SecurityVersions.S2V2) ? (byte)2 : (byte)1;
             }
             AddResponseEx(deviceNumber,
                         new COMMAND_CLASS_VERSION.VERSION_COMMAND_CLASS_REPORT()
@@ -1196,6 +1197,118 @@ namespace Zats.Services
             AddOrModifySecurityConfigured(deviceNumber, securityVersions, null, checkIfSupportSecurityClass, supportedCC);
         }
 
+        public NlsStateSupport GetNlsStateSupport(Alias deviceNumber)
+        {
+            _nlsStateSupports.TryGetValue(deviceNumber, out var support);
+            return support;
+        }
+
+        /// <summary>
+        /// NLS state, role and node list of the device (Security 2 Command Class, version 2).
+        /// </summary>
+        public ZWave.Devices.NlsContext GetNlsContext(Alias deviceNumber)
+        {
+            return DeviceManager.GetDevice(deviceNumber)?.Network.Nls;
+        }
+
+        /// <summary>
+        /// Test overrides: suppress the NLS State Set after S2 bootstrapping (including controller) and
+        /// the 'NLS Support' bit of the joining KEX Report (joining node). Cleared by ResetSecurity.
+        /// </summary>
+        public void SetNlsTestOverrides(Alias deviceNumber, bool suppressAutoEnable, bool suppressJoiningNlsSupport)
+        {
+            var nls = GetNlsContext(deviceNumber);
+            if (nls == null)
+            {
+                return;
+            }
+            nls.TestSuppressNlsAutoEnable = suppressAutoEnable;
+            nls.TestSuppressJoiningNlsSupport = suppressJoiningNlsSupport;
+        }
+
+        /// <summary>
+        /// NLS protocol traffic of the device's host stack: Request Protocol CC Encryption (0x6C) and received protocol commands.
+        /// </summary>
+        public IReadOnlyList<NlsTraceEntry> GetNlsProtocolTrace(Alias deviceNumber)
+        {
+            var nls = GetNlsContext(deviceNumber);
+            return nls != null ? nls.Trace.Snapshot() : new NlsTraceEntry[0];
+        }
+
+        public void ClearNlsProtocolTrace(Alias deviceNumber)
+        {
+            GetNlsContext(deviceNumber)?.Trace.Clear();
+        }
+
+        /// <summary>
+        /// NLS-enabled nodes in the module NVM (Get NLS Nodes, 0xC0). Empty without firmware support.
+        /// </summary>
+        public ushort[] GetFirmwareNlsNodes(Alias deviceNumber)
+        {
+            var device = DeviceManager.GetDevice(deviceNumber);
+            if (device?.SupportedSerialApiCommands == null ||
+                !device.SupportedSerialApiCommands.Contains((byte)ZWave.BasicApplication.Enums.CommandTypes.CmdSerialApiGetNlsNodes))
+            {
+                return new ushort[0];
+            }
+            var result = device.SerialApiGetNlsNodes();
+            if (result == null || !result || result.IncludedNodes == null)
+            {
+                return new ushort[0];
+            }
+            return result.IncludedNodes.Select(n => n.Id).ToArray();
+        }
+
+        static bool FirmwareSupportsNls(Device device)
+        {
+            var supported = device.SupportedSerialApiCommands;
+            return supported != null &&
+                supported.Contains((byte)ZWave.BasicApplication.Enums.CommandTypes.CmdZWaveEnableNodeNls) &&
+                supported.Contains((byte)ZWave.BasicApplication.Enums.CommandTypes.CmdZWaveControllerNodeSendProtocolData);
+        }
+
+        static ActionBase CreateRequestProtocolCcEncryptionOperation(Device device, SecurityManager securityManager)
+        {
+            return securityManager.CreateRequestProtocolCcEncryptionOperation(
+                action => device.SessionClient.ExecuteAsync(action),
+                (nodeId, payload, txStatus, txReport) => device.SessionClient.ExecuteAsync(
+                    new CompleteSendDataForNlsOperation(
+                        device.SessionClient,
+                        a => device.SessionClient.ExecuteAsync(a),
+                        nodeId,
+                        payload,
+                        txStatus,
+                        txReport)));
+        }
+
+        public bool HasDevice(Alias deviceNumber)
+        {
+            return DeviceManager.GetDevice(deviceNumber) != null;
+        }
+
+        void AttachNlsStateSupport(Alias deviceNumber, Device device)
+        {
+            if (_nlsStateSupports.ContainsKey(deviceNumber))
+            {
+                return;
+            }
+
+            var support = new NlsStateSupport(device.Network.Nls);
+            support.Attach(device);
+            _nlsStateSupports[deviceNumber] = support;
+        }
+
+        void DetachNlsStateSupport(Alias deviceNumber, Device device)
+        {
+            if (!_nlsStateSupports.TryGetValue(deviceNumber, out var support))
+            {
+                return;
+            }
+
+            support.Detach(device);
+            _nlsStateSupports.Remove(deviceNumber);
+        }
+
         private void AddOrModifySecurityConfigured(Alias deviceNumber, SecurityVersions securityVersions, ZWave.Configuration.NetworkKey[] networkKeys, bool checkIfSupportSecurityClass, params byte[] supportedCC)
         {
             Device device = DeviceManager.GetDevice(deviceNumber);
@@ -1212,10 +1325,19 @@ namespace Zats.Services
                 if (securityManager == null)
                 {
                     securityManager = new SecurityManager(device.Network, networkKeys, device.PRK);
-                    device.SessionClient.AddSubstituteManager(securityManager,
+                    var securityTasks = new List<ActionBase>
+                    {
                         securityManager.CreateSecurityReportTask(),
                         securityManager.CreateSecurityS2ReportTask(),
-                        securityManager.CreateInclusionControllerSupportTask(InclusionControllerUpdateCallback, null));
+                        securityManager.CreateInclusionControllerSupportTask(InclusionControllerUpdateCallback, null)
+                    };
+                    if (device is Controller)
+                    {
+                        // NLS: the module asks the host to S2 encrypt protocol commands (Request Protocol CC Encryption, 0x6C)
+                        // and sends them with Controller Node Send Protocol Data (0xAC), a controller only command.
+                        securityTasks.Add(CreateRequestProtocolCcEncryptionOperation(device, securityManager));
+                    }
+                    device.SessionClient.AddSubstituteManager(securityManager, securityTasks.ToArray());
                 }
             }
 
@@ -1241,6 +1363,9 @@ namespace Zats.Services
             device.Network.IsEnabledS2_ACCESS = false;
             if (securityVersions == SecurityVersions.None)
             {
+                device.Network.Nls.NlsCapable = false;
+                device.Network.Nls.ClearTestOverrides();
+                DetachNlsStateSupport(deviceNumber, device);
                 device.Network.SetEnabledSecuritySchemes();
                 DeviceManager.ConfigurationUpdate(deviceNumber);
                 return;
@@ -1259,6 +1384,47 @@ namespace Zats.Services
                 }
                 device.Network.SetEnabledSecuritySchemes();
                 DeviceManager.ConfigurationUpdate(deviceNumber);
+            }
+
+            bool joinWithNlsSupport =
+                securityVersions.HasFlag(SecurityVersions.S2) && securityVersions.HasFlag(SecurityVersions.S2V2);
+            if (joinWithNlsSupport && device.Library == Libraries.EndDeviceSysTestLib)
+            {
+                device.SessionClient.ExecuteAsync(new SetSecurityBypassOperation(0x01)).WaitCompletedSignal();
+            }
+            else if (joinWithNlsSupport && device.Library.IsSerialApiEndDevice())
+            {
+                Log("S2V2 on a Serial API end device: the firmware owns the joining KEX, so NLS Support stays clear. " +
+                    "Version Report for Security 2 is still 2. Use EndDeviceSysTestLib, or a controller in learn mode, to advertise NLS Support.",
+                    LogLevels.Warning);
+            }
+
+            device.Network.Nls.NlsCapable = joinWithNlsSupport;
+            if (!joinWithNlsSupport)
+            {
+                device.Network.Nls.ClearTestOverrides();
+            }
+
+            device.Network.Nls.FirmwareSupportsNls = FirmwareSupportsNls(device);
+            if (joinWithNlsSupport && !device.Network.Nls.FirmwareSupportsNls && !device.Library.IsSerialApiEndDevice())
+            {
+                Log("S2V2: Protocol commands are not NLS-encrypted by this firmware " +
+                    "(no Enable Node NLS 0x6A / Controller Node Send Protocol Data 0xAC in the Serial API).",
+                    LogLevels.Warning);
+            }
+
+            // Devices with a host SecurityManager answer NLS State Get/Set and NLS Node List Get there (NlsProtocolPolicy).
+            if (joinWithNlsSupport && securityManager == null)
+            {
+                AttachNlsStateSupport(deviceNumber, device);
+            }
+            else
+            {
+                DetachNlsStateSupport(deviceNumber, device);
+                if (joinWithNlsSupport)
+                {
+                    NlsStateSupport.ApplyMaxPayloadSizes(device, device.Network.Nls);
+                }
             }
 
             if (securityManager != null)
@@ -1395,6 +1561,7 @@ namespace Zats.Services
         {
             Device device = DeviceManager.GetDevice(deviceNumber);
             ISubstituteManager sm = device.SessionClient.GetSubstituteManager(typeof(SecurityManager));
+            device.Network.Nls.ClearTestOverrides();
             device.MemoryGetId();
         }
 

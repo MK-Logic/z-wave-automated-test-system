@@ -35,6 +35,41 @@ namespace Zats.Services
             //FirmwareUpdate = new FirmwareUpdate(deviceManager);
         }
 
+        public NlsStateSupport GetNlsStateSupport(Alias deviceNumber)
+        {
+            return BasicApplicationService.GetNlsStateSupport(deviceNumber);
+        }
+
+        public ZWave.Devices.NlsContext GetNlsContext(Alias deviceNumber)
+        {
+            return BasicApplicationService.GetNlsContext(deviceNumber);
+        }
+
+        public void SetNlsTestOverrides(Alias deviceNumber, bool suppressAutoEnable, bool suppressJoiningNlsSupport)
+        {
+            BasicApplicationService.SetNlsTestOverrides(deviceNumber, suppressAutoEnable, suppressJoiningNlsSupport);
+        }
+
+        public System.Collections.Generic.IReadOnlyList<ZWave.Devices.NlsTraceEntry> GetNlsProtocolTrace(Alias deviceNumber)
+        {
+            return BasicApplicationService.GetNlsProtocolTrace(deviceNumber);
+        }
+
+        public void ClearNlsProtocolTrace(Alias deviceNumber)
+        {
+            BasicApplicationService.ClearNlsProtocolTrace(deviceNumber);
+        }
+
+        public ushort[] GetFirmwareNlsNodes(Alias deviceNumber)
+        {
+            return BasicApplicationService.GetFirmwareNlsNodes(deviceNumber);
+        }
+
+        public bool HasDevice(Alias deviceNumber)
+        {
+            return BasicApplicationService.HasDevice(deviceNumber);
+        }
+
         protected override void Log(string text, LogLevels logLevel)
         {
             throw new NotImplementedException();

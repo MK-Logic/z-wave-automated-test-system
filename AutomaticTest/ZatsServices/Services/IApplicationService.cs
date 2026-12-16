@@ -45,6 +45,13 @@ namespace Zats.Services
         void AddSecurity(Alias deviceNumber, params byte[] supportedCC);
         void AddSecurity(Alias deviceNumber, bool checkIfSupportSecurityClass, params byte[] supportedCC);
         void AddOrModifySecurity(Alias deviceNumber, SecurityVersions securityVersions, bool checkIfSupportSecurityClass, params byte[] supportedCC);
+        NlsStateSupport GetNlsStateSupport(Alias deviceNumber);
+        ZWave.Devices.NlsContext GetNlsContext(Alias deviceNumber);
+        void SetNlsTestOverrides(Alias deviceNumber, bool suppressAutoEnable, bool suppressJoiningNlsSupport);
+        System.Collections.Generic.IReadOnlyList<ZWave.Devices.NlsTraceEntry> GetNlsProtocolTrace(Alias deviceNumber);
+        void ClearNlsProtocolTrace(Alias deviceNumber);
+        ushort[] GetFirmwareNlsNodes(Alias deviceNumber);
+        bool HasDevice(Alias deviceNumber);
         ApplicationToken.Supervision AddSupervision(Alias deviceNumber);
         void AddTransportService(Alias deviceNumber, int maxFrameSize);
         int AddTransportService(Alias deviceNumber);

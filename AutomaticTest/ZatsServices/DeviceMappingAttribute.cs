@@ -11,6 +11,11 @@ namespace Zats.Services
         public bool IsEmulated { get; set; }
         public LibTypes[] Libraries { get; set; }
         public string Alias { get; set; }
+        /// <summary>
+        /// A profile may omit this device. Used when one test case is started twice and each
+        /// instance only has the board for its role.
+        /// </summary>
+        public bool Optional { get; set; }
         public DevKits DevKit { get; set; }
         public ChipSeries ChipSeries { get; set; }
         public string FileNameFilter { get; set; }
