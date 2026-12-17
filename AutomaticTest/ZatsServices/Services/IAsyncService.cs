@@ -58,6 +58,7 @@ namespace Zats.Services
         BasicToken.SendData SendData(Alias senderNumber, Alias receiverNumber, byte[] data);
         BasicToken.SendData SendData(Alias senderNumber, Node receiver, byte[] data, TransmitOptions txOptions);
         BasicToken.SendData SendDataMulti(Alias senderNumber, Node[] nodes, byte[] data, SubstituteFlags Flags);
+        BasicToken.SendData SendDataMulti(Alias senderNumber, Node[] nodes, byte[] data, TransmitOptions txOptions, SubstituteFlags Flags);
         BasicToken.SendData SendDataEx(Alias senderNumber, Alias receiverNumber, byte[] data, TransmitOptions txOptions, TransmitSecurityOptions txSecOptions, SecuritySchemes scheme, TransmitOptions2 txOptions2);
         BasicToken.SendData SendDataEx(Alias senderNumber, Alias receiverNumber, byte[] data, SecuritySchemes scheme);
         BasicToken.SendData SendDataEx(Alias senderNumber, Alias receiverNumber, byte[] data, TransmitOptions txOptions, TransmitSecurityOptions txSecOptions, SecuritySchemes scheme);
