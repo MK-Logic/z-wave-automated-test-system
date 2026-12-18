@@ -4,6 +4,7 @@ using Newtonsoft.Json;
 using System;
 using System.ComponentModel;
 using Utils;
+using Zats.Services.CommandClassesImpl;
 using ZWave;
 using ZWave.BasicApplication;
 using ZWave.BasicApplication.Operations;
@@ -70,26 +71,41 @@ namespace Zats.Services
                     }
                     else if (command[1] == COMMAND_CLASS_TIME_V3.TIME_SET.ID && isHandlingAllowed)
                     {
-                        ResultForSv = HandleTimeSet(command, sendSrcNode);
+                        // CC:006C.01.01.11.00F Undefined: Supervision answers NO_SUPPORT if not received with the highest scheme
+                        ResultForSv = IsReceivedWithHighestScheme(scheme, "TIME_SET")
+                            ? HandleTimeSet(command, sendSrcNode)
+                            : SvResultNames.Undefined;
                     }
                     else if (command[1] == COMMAND_CLASS_TIME_V3.TIME_REPORT.ID && isHandlingAllowed)
                     {
                         // CC:008A.03.09.12.001 accept TIME_REPORT for time synchronization
-                        HandleTimeReport(command);
+                        if (IsReceivedWithHighestScheme(scheme, "TIME_REPORT"))
+                        {
+                            HandleTimeReport(command);
+                        }
                     }
                     else if (command[1] == COMMAND_CLASS_TIME_V3.DATE_SET.ID && isHandlingAllowed)
                     {
-                        ResultForSv = HandleDateSet(command, sendSrcNode);
+                        // CC:006C.01.01.11.00F Undefined: Supervision answers NO_SUPPORT if not received with the highest scheme
+                        ResultForSv = IsReceivedWithHighestScheme(scheme, "DATE_SET")
+                            ? HandleDateSet(command, sendSrcNode)
+                            : SvResultNames.Undefined;
                     }
                     else if (command[1] == COMMAND_CLASS_TIME_V3.DATE_REPORT.ID && isHandlingAllowed)
                     {
                         // according to CC:008A.03.09.12.001 accept TIME_REPORT for time synchronization (but not in the spec, yet)
-                        HandleDateReport(command);
+                        if (IsReceivedWithHighestScheme(scheme, "DATE_REPORT"))
+                        {
+                            HandleDateReport(command);
+                        }
                     }
                     else if (command[1] == COMMAND_CLASS_TIME_V3.TIME_OFFSET_SET.ID && isHandlingAllowed)
                     {
-                        // Not supported
-                        ResultForSv = SvResultNames.Failed;
+                        // Not supported: FAIL at the highest scheme
+                        // CC:006C.01.01.11.00F Undefined: Supervision answers NO_SUPPORT if not received with the highest scheme
+                        ResultForSv = IsReceivedWithHighestScheme(scheme, "TIME_OFFSET_SET")
+                            ? SvResultNames.Failed
+                            : SvResultNames.Undefined;
                     }
 
 
@@ -126,6 +142,34 @@ namespace Zats.Services
                 }
                 ResultForSv = SvResultNames.Undefined;
             }
+        }
+
+        /// <summary>
+        /// CC:008A.03.00.41.001 (V3+): Set-type and Report-type commands are only accepted
+        /// if received using the highest granted security scheme of the EDE.
+        /// </summary>
+        private bool IsReceivedWithHighestScheme(ZWave.Enums.SecuritySchemes scheme, string commandName)
+        {
+            var highestScheme = Network.GetHighestSecurityScheme();
+            if (Version < 3 || scheme == highestScheme)
+            {
+                return true;
+            }
+
+            LogToHost(LogLevel.Info, string.Format(
+                "{0} ignored, received with scheme {1} instead of the highest granted scheme {2}",
+                commandName, scheme, highestScheme));
+            return false;
+        }
+
+        // The one logging path of this CC: logged to the frontend of the host (SupportDelegates.LogMessage, wired by
+        // the EDE only) and always into the test report or backend console, regardless of the log level.
+        private void LogToHost(LogLevel level, string message)
+        {
+            SupportDelegates?.LogMessage?.Invoke(LogLocation.Frontend, level,
+                $"{CommandClassShortName} CC @ {EndPointName}: {message}");
+            CommandClassSupportUtils.ReportAddLog(Math.Max(SupportData.LogLevel, 1), "{0} CC @ {1}: {2}",
+                CommandClassShortName, EndPointName, message);
         }
 
         private SvResultNames HandleTimeSet(COMMAND_CLASS_TIME_V3.TIME_SET command, NodeTag sendSrcNode)
@@ -218,41 +262,83 @@ namespace Zats.Services
         {
             if (data is TimeSupportData newData)
             {
-                bool timeChanged = false;
-                bool dateChanged = false;
+                SupportData.DestinationNodeId = newData.DestinationNodeId;
+                SupportData.ForceNonSecure = newData.ForceNonSecure;
 
-                if (SupportData.InternalOffset != newData.InternalOffset)
+                if (newData.TriggerTimeGet)
                 {
-                    if (SupportData.DeviceDateTime.Hour != newData.DeviceDateTime.Hour ||
-                        SupportData.DeviceDateTime.Minute != newData.DeviceDateTime.Minute ||
-                        SupportData.DeviceDateTime.Second != newData.DeviceDateTime.Second)
+                    // UI-Button 'Trigger Time Get', ignore other newData members for this click
+                    SendTimeGet(SupportData.DestinationNodeId, SupportData.ForceNonSecure);
+                }
+                else
+                {
+                    bool timeChanged = false;
+                    bool dateChanged = false;
+
+                    if (SupportData.InternalOffset != newData.InternalOffset)
                     {
-                        timeChanged = true;
+                        if (SupportData.DeviceDateTime.Hour != newData.DeviceDateTime.Hour ||
+                            SupportData.DeviceDateTime.Minute != newData.DeviceDateTime.Minute ||
+                            SupportData.DeviceDateTime.Second != newData.DeviceDateTime.Second)
+                        {
+                            timeChanged = true;
+                        }
+                        if (SupportData.DeviceDateTime.Year != newData.DeviceDateTime.Year ||
+                            SupportData.DeviceDateTime.Month != newData.DeviceDateTime.Month ||
+                            SupportData.DeviceDateTime.Day != newData.DeviceDateTime.Day)
+                        {
+                            dateChanged = true;
+                        }
                     }
-                    if (SupportData.DeviceDateTime.Year != newData.DeviceDateTime.Year ||
-                        SupportData.DeviceDateTime.Month != newData.DeviceDateTime.Month ||
-                        SupportData.DeviceDateTime.Day != newData.DeviceDateTime.Day)
+
+                    SupportData.TimeSource = newData.TimeSource;
+                    SupportData.RtcFailure = newData.RtcFailure;
+                    SupportData.InternalOffset = newData.InternalOffset;
+
+                    if (timeChanged)
                     {
-                        dateChanged = true;
+                        SendUnsolicitedReport((COMMAND_CLASS_TIME_V3.TIME_REPORT)SupportData, NodeTag.Empty);
+                    }
+
+                    if (dateChanged)
+                    {
+                        SendUnsolicitedReport((COMMAND_CLASS_TIME_V3.DATE_REPORT)SupportData, NodeTag.Empty);
                     }
                 }
 
-                SupportData.TimeSource = newData.TimeSource;
-                SupportData.RtcFailure = newData.RtcFailure;
-                SupportData.InternalOffset = newData.InternalOffset;
+                // safety mechanism: make sure that trigger flag is still false
+                SupportData.TriggerTimeGet = false;
 
                 SupportDelegates?.DeviceDataUpdate?.Invoke(this);
+            }
+        }
 
-                if (timeChanged)
-                {
-                    SendUnsolicitedReport((COMMAND_CLASS_TIME_V3.TIME_REPORT)SupportData, NodeTag.Empty);
-                }
+        private void SendTimeGet(ushort destinationNodeId, bool forceNonSecure)
+        {
+            // Do not send if device is not included
+            if (_network.NodeTag == NodeTag.Empty || ReportDevice == null)
+            {
+                return;
+            }
 
-                if (dateChanged)
-                {
-                    SendUnsolicitedReport((COMMAND_CLASS_TIME_V3.DATE_REPORT)SupportData, NodeTag.Empty);
-                }
+            ZWave.Enums.SecuritySchemes scheme = forceNonSecure
+                ? ZWave.Enums.SecuritySchemes.NONE
+                : ReportDevice.Network.GetHighestSecurityScheme();
 
+            byte[] command = new COMMAND_CLASS_TIME_V3.TIME_GET();
+            NodeTag destinationNodeTag = new NodeTag(destinationNodeId);
+
+            // SendCommand sends asynchronously without a completion callback: the frame is only queued here
+            SendCommand(command, destinationNodeTag, scheme);
+
+            LogToHost(LogLevel.Info, string.Format("TIME_GET to NodeId {0} (scheme {1}) queued", destinationNodeId, scheme));
+
+            if (Version >= 3 && scheme != ReportDevice.Network.GetHighestSecurityScheme())
+            {
+                // CC:008A.03.00.41.001: a Time Report answering below the highest granted scheme is ignored
+                LogToHost(LogLevel.Info, string.Format(
+                    "TIME_GET uses scheme {0} below the highest granted scheme {1}: a Time Report received with scheme {0} is ignored, so the time does not sync",
+                    scheme, ReportDevice.Network.GetHighestSecurityScheme()));
             }
         }
 
@@ -294,6 +380,18 @@ namespace Zats.Services
 
         [CustomDataParameter(1, "RTC Failure", CommandClassesImpl.UiControl.CheckBox, CommandClassesImpl.InputType.Boolean, EditType.Config | EditType.Edit)]
         public bool RtcFailure { get; set; } = false;
+
+
+        [ParameterSeparator(1, "Sync Time")]
+        [CustomDataParameter(1, "Destination Node ID", CommandClassesImpl.UiControl.TextBox, CommandClassesImpl.InputType.Int_0_4095, EditType.View | EditType.Edit)]
+        public ushort DestinationNodeId { get; set; } = 1;
+
+        [CustomDataParameter(1, "Force sending non-securely", CommandClassesImpl.UiControl.CheckBox, CommandClassesImpl.InputType.Boolean, EditType.View | EditType.Edit)]
+        public bool ForceNonSecure { get; set; } = false;
+
+        [CustomDataParameterEventTrigger]
+        [CustomDataParameter(1, "Trigger Time Get", CommandClassesImpl.UiControl.Button, CommandClassesImpl.InputType.Boolean, EditType.View | EditType.Edit)]
+        public bool TriggerTimeGet { get; set; } = false;
 
 
         public static implicit operator COMMAND_CLASS_TIME_V3.TIME_REPORT(TimeSupportData data)
